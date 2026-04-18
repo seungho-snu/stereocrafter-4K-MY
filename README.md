@@ -21,6 +21,8 @@ Ying Shan
 <a href='https://huggingface.co/TencentARC/StereoCrafter'><img src='https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Weights-yellow'></a>
 </div>
 
+> 🆕 **This fork adds batch processing** on top of the upstream TencentARC/StereoCrafter. Run both stages on a single video or every video in a folder with one command — see [⚡ Batch Inference](#-batch-inference) below. The rest of this README is unchanged from upstream.
+
 ## 💡 Abstract
 
 We propose a novel framework to convert any 2D videos to immersive stereoscopic 3D ones that can be viewed on different display devices, like 3D Glasses, Apple Vision Pro and 3D Display. It can be applied to various video sources, such as movies, vlogs, 3D cartoons, and AIGC videos.
@@ -134,6 +136,77 @@ The stereo video inpainting generates the stereo video result in side-by-side fo
 <img src="assets/camel_sbs.jpg" alt="camel_sbs" width="800"/> 
 
 <img src="assets/camel_anaglyph.jpg" alt="camel_anaglyph" width="400"/>
+
+## ⚡ Batch Inference
+
+This fork adds two scripts for running **both stages** of StereoCrafter on a single video or every video in a folder with one command. Install environment, dependencies, and model weights as described above first — the batch scripts call the same `depth_splatting_inference.py` and `inpainting_inference.py` underneath.
+
+### Quick start
+
+```bash
+# Option 1 — Shell wrapper. Simple; reloads models per video.
+sh batch_run.sh ./source_video ./outputs 2
+
+# Option 2 — Python driver. Models loaded once; faster for many videos.
+python batch_inference.py --input_path ./source_video --save_dir ./outputs --tile_num 2
+```
+
+A single file works the same way:
+
+```bash
+sh batch_run.sh ./source_video/camel.mp4 ./outputs 2
+python batch_inference.py --input_path ./source_video/camel.mp4 --save_dir ./outputs --tile_num 2
+```
+
+Both scripts skip videos whose final `*_inpainting_results_sbs.mp4` already exists, so they are safe to re-run after a crash.
+
+### Which script to use
+
+|                          | `batch_run.sh`                       | `batch_inference.py`                |
+| ------------------------ | ------------------------------------ | ----------------------------------- |
+| Model loading            | Once per video                       | Once total                          |
+| Speed (many videos)      | Slower (load overhead)               | Faster                              |
+| Upstream code changes    | None (just wraps existing scripts)   | Imports upstream functions          |
+| Best for                 | A few videos, minimal setup          | Larger batches, production runs     |
+
+### Output files
+
+For an input `foo.mp4`, both scripts produce the following files in `save_dir`:
+
+| File                                    | Content                                                            |
+| --------------------------------------- | ------------------------------------------------------------------ |
+| `foo_splatting_results.mp4`             | Stage 1 output: 2×2 grid (left / depth-vis / mask / warped right). |
+| `foo_inpainting_results_sbs.mp4`        | Final side-by-side stereo (left ∥ right).                          |
+| `foo_inpainting_results_anaglyph.mp4`   | Red-cyan anaglyph for quick preview with paper 3D glasses.         |
+
+### `batch_inference.py` arguments
+
+| Argument                | Default                                                         | Purpose                                                   |
+| ----------------------- | --------------------------------------------------------------- | --------------------------------------------------------- |
+| `--input_path`          | *(required)*                                                    | Video file or folder of videos.                           |
+| `--save_dir`            | `./outputs`                                                     | Where results go.                                         |
+| `--pre_trained_path`    | `./weights/stable-video-diffusion-img2vid-xt-1-1`               | SVD image encoder & VAE.                                  |
+| `--depthcrafter_path`   | `./weights/DepthCrafter`                                        | DepthCrafter weights (Stage 1).                           |
+| `--stereocrafter_path`  | `./weights/StereoCrafter`                                       | StereoCrafter weights (Stage 2).                          |
+| `--tile_num`            | `2`                                                             | Spatial tiles for Stage 2 (`1` for ≤1080p, `3–4` for 4K). |
+| `--frames_chunk`        | `23`                                                            | Stage 2 temporal window (SVD limit: 25).                  |
+| `--overlap`             | `3`                                                             | Stage 2 temporal overlap between rounds.                  |
+| `--max_disp`            | `20.0`                                                          | Stage 1 disparity scale.                                  |
+| `--process_length`      | `-1`                                                            | Limit frames per video (`-1` = all frames).               |
+| `--splatting_batch_size`| `10`                                                            | Stage 1 GPU batch size.                                   |
+| `--skip_existing`       | `True`                                                          | Skip videos whose final SBS output already exists.        |
+
+### Common troubleshooting
+
+- **Output only covers part of the frame** — Stage 2 expects the 2×2 grid from Stage 1. The batch scripts run both stages automatically, so this should not happen unless you manually passed the raw video to `inpainting_inference.py`.
+- **`FATAL: kernel ... built for sm50` on H100** — the installed xformers wheel was built without sm_90. Easiest fix: disable xformers and let torch 2.0+ fall back to SDPA.
+  ```bash
+  export XFORMERS_DISABLED=1
+  ```
+- **OOM at high resolution** — raise `--tile_num` (2 for 1080p, 3 for 2K, 4 for 4K).
+- **Rows/columns trimmed from output** — Stage 2 crops to the nearest 128-multiple. Pre-resize to 128-aligned dimensions (e.g. 1920×1024 instead of 1920×1080) to avoid this.
+
+For the full write-up, see [BATCH_USAGE.md](./BATCH_USAGE.md).
 
 ## 🤝 Acknowledgements
 
