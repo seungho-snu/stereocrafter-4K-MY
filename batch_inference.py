@@ -63,6 +63,32 @@ from inpainting_inference import spatial_tiled_process, write_video_opencv
 
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
+# Defaults — kept in sync with batch_run.sh and the underlying scripts
+DEFAULT_TILE_NUM = 2
+DEFAULT_MAX_DISP = 20.0
+
+
+def build_param_suffix(tile_num: int, max_disp: float) -> str:
+    """
+    Encode non-default parameters into a filename suffix so different
+    runs don't overwrite each other.
+
+    Examples:
+        tile_num=2, max_disp=20.0  -> ""                (defaults, clean name)
+        tile_num=2, max_disp=30.0  -> "_md30"
+        tile_num=3, max_disp=20.0  -> "_tn3"
+        tile_num=4, max_disp=30.0  -> "_md30_tn4"
+        tile_num=2, max_disp=22.5  -> "_md22.5"
+    """
+    parts = []
+    if float(max_disp) != float(DEFAULT_MAX_DISP):
+        md = float(max_disp)
+        md_str = f"{int(md)}" if md == int(md) else f"{md:g}"
+        parts.append(f"md{md_str}")
+    if int(tile_num) != int(DEFAULT_TILE_NUM):
+        parts.append(f"tn{int(tile_num)}")
+    return ("_" + "_".join(parts)) if parts else ""
+
 
 # =============================================================================
 # I/O helpers
@@ -308,25 +334,33 @@ def main(
         print(f"[ERROR] No videos found under '{input_path}'.")
         return
 
+    suffix = build_param_suffix(tile_num=tile_num, max_disp=max_disp)
+
     print("=" * 64)
     print("StereoCrafter batch (models loaded once)")
     print(f"  input_path : {input_path}")
     print(f"  save_dir   : {save_dir}")
     print(f"  tile_num   : {tile_num}")
+    print(f"  max_disp   : {max_disp}")
+    print(f"  suffix     : {suffix if suffix else '<none, defaults>'}")
     print(f"  num_videos : {len(videos)}")
     print("=" * 64)
 
     # ---- Decide which stages we actually need ----
+    # Non-default params are encoded into the Stage 1 output stem so Stage 2
+    # (which derives its filenames from its input) automatically follows.
     pending = []
     for v in videos:
         name = Path(v).stem
-        splat = os.path.join(save_dir, f"{name}_splatting_results.mp4")
-        final = os.path.join(save_dir, f"{name}_inpainting_results_sbs.mp4")
+        out_stem = f"{name}{suffix}"
+        splat = os.path.join(save_dir, f"{out_stem}_splatting_results.mp4")
+        final = os.path.join(save_dir, f"{out_stem}_inpainting_results_sbs.mp4")
         need_s1 = not os.path.exists(splat)
         need_s2 = not (skip_existing and os.path.exists(final))
         pending.append({
             "src": v,
             "name": name,
+            "out_stem": out_stem,
             "splat": splat,
             "final": final,
             "need_s1": need_s1,

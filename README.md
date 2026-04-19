@@ -145,20 +145,26 @@ This fork adds two scripts for running **both stages** of StereoCrafter on a sin
 
 ```bash
 # Option 1 — Shell wrapper. Simple; reloads models per video.
-sh batch_run.sh ./source_video ./outputs 2
+bash batch_run.sh ./source_video ./outputs 2
+
+# With stronger 3D (larger IPD). 4th arg = max_disp (default 20.0).
+bash batch_run.sh ./source_video ./outputs 2 30.0
 
 # Option 2 — Python driver. Models loaded once; faster for many videos.
 python batch_inference.py --input_path ./source_video --save_dir ./outputs --tile_num 2
+
+# With custom IPD
+python batch_inference.py --input_path ./source_video --tile_num 2 --max_disp 30.0
 ```
 
 A single file works the same way:
 
 ```bash
-sh batch_run.sh ./source_video/camel.mp4 ./outputs 2
-python batch_inference.py --input_path ./source_video/camel.mp4 --save_dir ./outputs --tile_num 2
+bash batch_run.sh ./source_video/camel.mp4 ./outputs 2 30.0
+python batch_inference.py --input_path ./source_video/camel.mp4 --tile_num 2 --max_disp 30.0
 ```
 
-Both scripts skip videos whose final `*_inpainting_results_sbs.mp4` already exists, so they are safe to re-run after a crash.
+Non-default `tile_num` / `max_disp` values are encoded into output filenames (e.g. `camel_md30_splatting_results.mp4`), so running the same video with different parameters doesn't overwrite previous outputs. Defaults (`tile_num=2`, `max_disp=20.0`) produce unsuffixed filenames. Both scripts skip videos whose final `*_inpainting_results_sbs.mp4` already exists, so they are safe to re-run after a crash.
 
 ### Which script to use
 
@@ -191,7 +197,7 @@ For an input `foo.mp4`, both scripts produce the following files in `save_dir`:
 | `--tile_num`            | `2`                                                             | Spatial tiles for Stage 2 (`1` for ≤1080p, `3–4` for 4K). |
 | `--frames_chunk`        | `23`                                                            | Stage 2 temporal window (SVD limit: 25).                  |
 | `--overlap`             | `3`                                                             | Stage 2 temporal overlap between rounds.                  |
-| `--max_disp`            | `20.0`                                                          | Stage 1 disparity scale.                                  |
+| `--max_disp`            | `20.0`                                                          | Stage 1 disparity scale (pixel). Larger = stronger 3D / wider IPD. |
 | `--process_length`      | `-1`                                                            | Limit frames per video (`-1` = all frames).               |
 | `--splatting_batch_size`| `10`                                                            | Stage 1 GPU batch size.                                   |
 | `--skip_existing`       | `True`                                                          | Skip videos whose final SBS output already exists.        |
