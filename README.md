@@ -21,7 +21,11 @@ Ying Shan
 <a href='https://huggingface.co/TencentARC/StereoCrafter'><img src='https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Weights-yellow'></a>
 </div>
 
-> 🆕 **This fork adds batch processing** on top of the upstream TencentARC/StereoCrafter. Run both stages on a single video or every video in a folder with one command — see [⚡ Batch Inference](#-batch-inference) below. The rest of this README is unchanged from upstream.
+> 🆕 **This fork (`stereocrafter-4K`) adds two modes on top of the upstream TencentARC/StereoCrafter:**
+> 1. **Batch processing** — both stages on one video or every video in a folder with one command. See [⚡ Batch Inference](#-batch-inference).
+> 2. **Hi-res Fusion Mode (4K SBS)** — 4K input → half-width SBS 3840×2160 via asymmetric-resolution pipeline (4K geometry + 1920 diffusion + alpha-feather fusion). See [🆕 Hi-res Fusion (4K)](#-hi-res-fusion-4k) below.
+>
+> The rest of this README is unchanged from upstream.
 
 ## 💡 Abstract
 
@@ -219,6 +223,74 @@ For the full write-up, see [BATCH_USAGE.md](./BATCH_USAGE.md).
 We would like to express our gratitude to the following open-source projects:
 - [Stable Video Diffusion](https://github.com/Stability-AI/generative-models): A latent diffusion model trained to generate video clips from an image or text conditioning.
 - [DepthCrafter](https://github.com/Tencent/DepthCrafter): A novel method to generate temporally consistent depth sequences from videos.
+
+
+## 🆕 Hi-res Fusion (4K)
+
+Standard StereoCrafter works best at ≤1920 long-side. Running a raw 4K input through the normal Stage 1 → Stage 2 pipeline hits a wall: UNet latent-tile dim mismatch at `tile_num=4`, OOM or SDPA batch limits at `tile_num=2`. You end up either downsampling the whole input to 1920 (losing 4K detail) or needing heavy code changes.
+
+Hi-res Fusion solves this by running geometry and diffusion at **different resolutions** and fusing the results:
+
+```
+4K input  →  DepthCrafter @ depth_res (1920 default)  →  depth upsampled to 4K
+            │
+            ├──  4K forward warp        →  4K right view (sharp, has holes)
+            │                                 + 4K occlusion mask
+            │
+            ├──  downsample to 1920 grid  →  StereoCrafter Stage 2
+            │                                 →  1920 right view (smooth, no holes)
+            │                                 →  bicubic upsample to 4K
+            │
+            └──  alpha-feather fusion:
+                 soft = dilate+blur(mask)
+                 fused = soft * inpaint_4k + (1 - soft) * warped_4k
+                                 ↓
+                 half-width SBS 3840×2160 (each eye downsampled horizontally to 1920)
+```
+
+### Quick start
+
+```bash
+bash run_hires_fusion.sh /path/to/video_4k.mp4
+```
+
+Output: `./outputs_hires_fusion/<name>_final_sbs_halfwidth.mp4` (3840×2160, half-width SBS).
+
+Intermediate files (each stage writes an mp4 so you can re-run only what failed):
+- `<name>_stage2_4k_warped.mp4` — 4K splat, holes present, detail preserved
+- `<name>_stage2_4k_mask.mp4` — 4K occlusion mask
+- `<name>_stage3_1920_grid.mp4` — downsampled 2×2 grid input to Stage 2
+- `<name>_stage3_1920_grid_inpainting_results_sbs.mp4` — Stage 2 output (1920)
+- `<name>_stage5_4k_fused_right.mp4` — 4K fused right eye (sharp + hole-free)
+- `<name>_final_sbs_halfwidth.mp4` — **final output**
+
+### Options
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--depth_res N` | 1920 | DepthCrafter long-side. 1280/1024 for more headroom. |
+| `--max_disp N` | 20.0 | Horizontal disparity scale |
+| `--tile_num N` | 2 | StereoCrafter Stage 2 tile count (2 is validated) |
+| `--upscale_method` | `bicubic` | 1920 → 4K upsample. `lanczos` alternative. |
+| `--dilate_size N` | 5 | Feather: mask dilation kernel |
+| `--blur_ksize N` | 21 | Feather: Gaussian kernel (must be odd) |
+| `--blur_sigma N` | 7.0 | Feather: Gaussian sigma |
+| `--process_length N` | -1 | Limit frame count for quick tests |
+
+Non-default values are encoded in filenames (`_md30_dr1280_uplan`) so parameter sweeps don't clobber each other.
+
+### Why does this help?
+
+- **Detail**: 4K splatted right view keeps the sharpness of the 4K input. Per-pixel forward warp isn't downsample-limited.
+- **Hole filling**: StereoCrafter Stage 2 does what it does best — filling occluded regions at its native resolution (1920).
+- **Consistency**: A single DepthCrafter pass (at `depth_res`) produces one depth video; splat at 4K and down-sampled version for Stage 2 share the same geometry exactly, so the inpainted and warped regions match at the mask boundary.
+- **Output fidelity**: Half-width SBS 3840×2160 matches the 4K container and is widely supported by 3D TVs and VR devices.
+
+### Known caveats
+
+- DepthCrafter has practical memory limits — `depth_res=1920` is already aggressive. If you see OOM, drop to `1280` or `1024`.
+- The baseline fusion is alpha feathering; the seam may still be visible in extreme cases (large disparities + high-frequency texture at hole boundary). Frequency-aware fusion is planned as a follow-up.
+- Ensure the input's native resolution is actually close to 4K. Feeding a 1080p-upscaled "fake 4K" source just means more compute for no detail gain.
 
 
 ## 📚 Citation
