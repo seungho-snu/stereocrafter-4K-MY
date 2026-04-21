@@ -287,11 +287,21 @@ def compose_stage2_grid(
     multiples of 64 (StereoCrafter requirement).
     """
     N, H, W, _ = rgb_4k.shape
-    # Scale so that max side = grid_side, keep aspect, round to 64
+    # Scale so that max side = grid_side, keep aspect.
+    # IMPORTANT: round to a 128-multiple (not 64) because StereoCrafter Stage 2
+    # UNet does 3-level spatial downsampling on the latent, and the VAE already
+    # downsamples by 8x. So a pixel-level 64-multiple gives latent with 8x
+    # factor which then needs to survive 3 more /2 steps (= 8x). 64 / 8 = 8
+    # satisfies the first two down steps but fails the third if the latent
+    # dimension is odd after two halvings (e.g. 136 -> 68 -> 34 -> 17, fails).
+    # 128-multiple => latent = 16-multiple => survives 3 halvings (16/8=2).
     scale = grid_side / max(H, W)
-    h = round(H * scale / 64) * 64
-    w = round(W * scale / 64) * 64
-    print(f"[stage3 grid] 4K {H}x{W} -> quadrant {h}x{w}")
+    h = round(H * scale / 128) * 128
+    w = round(W * scale / 128) * 128
+    # Guard against rounding to 0 on very small inputs
+    h = max(h, 128)
+    w = max(w, 128)
+    print(f"[stage3 grid] 4K {H}x{W} -> quadrant {h}x{w} (128-multiple, safe for 3-level UNet)")
 
     GH, GW = h * 2, w * 2
     grid_frames = np.zeros((N, GH, GW, 3), dtype=np.uint8)
@@ -484,19 +494,46 @@ def main(
         write_video_ffmpeg(p_grid, grid_frames, fps)
         del grid_frames, depth_vis_4k
 
-        # Call StereoCrafter Stage 2 as a subprocess (inpainting_inference.py)
-        print("[stage 3] calling StereoCrafter inpainting_inference.py")
+        # Free as much GPU memory as possible before the Stage 2 subprocess.
+        # The subprocess loads SVD UNet + VAE + image encoder and can need
+        # 30+ GB; any residue from DepthCrafter / Forward_Warp held by *this*
+        # process will starve it even though it's a separate Python process
+        # (not quite — CUDA contexts are per-process, but Python sometimes
+        # retains references that delay the free. Explicit cleanup is safest.)
+        gc.collect()
+        torch.cuda.empty_cache()
+        if hasattr(torch.cuda, "ipc_collect"):
+            torch.cuda.ipc_collect()
+
+        # Call StereoCrafter Stage 2 as a subprocess (inpainting_inference.py).
+        # Pipe stdout/stderr live so any error message (OOM, assertion, etc.)
+        # is visible in the caller's terminal instead of being swallowed.
+        print("[stage 3] calling StereoCrafter inpainting_inference.py ...")
         cmd = [
-            sys.executable, "inpainting_inference.py",
+            sys.executable, "-u",             # unbuffered so output streams live
+            "inpainting_inference.py",
             "--pre_trained_path",  str(pre_trained_path),
             "--unet_path",         str(stereocrafter_path),
             "--input_video_path",  str(p_grid),
             "--save_dir",          str(save_dir),
             "--tile_num",          str(tile_num),
         ]
-        rc = subprocess.call(cmd)
+        print(f"[stage 3] $ {' '.join(cmd)}")
+        # stdout=None, stderr=None => inherit parent's streams => visible.
+        # Never use capture_output or stdout=PIPE here unless we also print.
+        rc = subprocess.call(cmd, stdout=None, stderr=None)
         if rc != 0:
-            raise RuntimeError(f"StereoCrafter Stage 2 failed (rc={rc})")
+            raise RuntimeError(
+                f"StereoCrafter Stage 2 failed (rc={rc}). "
+                f"Check the error message above (look upward in the terminal). "
+                f"You can also try running it manually:\n"
+                f"  python inpainting_inference.py \\\n"
+                f"      --pre_trained_path {pre_trained_path} \\\n"
+                f"      --unet_path {stereocrafter_path} \\\n"
+                f"      --input_video_path {p_grid} \\\n"
+                f"      --save_dir {save_dir} \\\n"
+                f"      --tile_num {tile_num}"
+            )
         inpaint_sbs_lo, _ = read_video(p_sbs_lo)
 
     # Right half of SBS = inpainted right view at 1920 grid scale
