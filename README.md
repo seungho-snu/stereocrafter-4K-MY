@@ -313,10 +313,13 @@ Non-default values are encoded in filenames (`_md30_dr1280_uplan`) so parameter 
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--per_video BOOL` | `false` | `false` = stage-grouped (all videos through stage 1-2, then all through stage 3, then all through stage 4-6). `true` = full pipeline per video. |
+| `--per_video BOOL` | `true` | `true` = process each video fully (stage 1-2 → 3 → 4-6) before moving to the next. `false` = stage-grouped (all videos through stage 1-2, then all through stage 3, then all through stage 4-6). |
 | `--stop_on_error BOOL` | `false` | If `true`, abort the whole batch on the first failure. |
 
-Stage-grouped is the default because it minimizes total model load cost (DepthCrafter loaded once per stage pass, not once per video).
+Per-video is the default because you get a finished SBS output for each
+video as soon as that video completes, which makes long batches easier
+to monitor and lets you spot-check quality early. Stage-grouped can be
+useful when you want predictable GPU peak usage across a large batch.
 
 ### Why does this help?
 

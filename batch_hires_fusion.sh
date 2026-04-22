@@ -4,35 +4,36 @@
 # =============================================================================
 # Process every video in a folder through the hi-res fusion pipeline.
 #
-# Strategy (chosen for supercomputer-safe GPU usage):
-#   Group by stage across all videos, not by video across all stages:
+# Strategy (default = per_video):
+#   Process each video fully (stage 1-2 -> stage 3 -> stage 4-6) before
+#   moving to the next video. This way you get final SBS output for
+#   video A as soon as it finishes, without waiting for B and C to
+#   complete their earlier stages.
 #
-#     Stage 1-2 for video A  (one python process)
-#       ↓ process exits, GPU released
-#     Stage 1-2 for video B
-#       ↓ process exits
-#     ... (all videos through stage 1-2) ...
+#     Video A: stage12 -> (process exits, GPU released)
+#              stage3  -> (process exits)
+#              stage456
+#              -> final SBS ready, move on
+#     Video B: stage12 -> stage3 -> stage456
+#     Video C: ...
 #
-#     Stage 3 for video A
-#       ↓ (spawns its own subprocess for StereoCrafter)
-#     Stage 3 for video B
-#     ...
+#   Alternative: --per_video false runs stage-grouped (all videos
+#   through stage 1-2, then all through stage 3, then all through
+#   stage 4-6). Slightly more predictable GPU peak usage for very
+#   large batches, but you don't see the first final result until
+#   the whole batch is nearly done.
 #
-#     Stage 4-6 for video A  (CPU only, no GPU worry)
-#     Stage 4-6 for video B
-#
-#   Each stage-N call is an independent Python process, so GPU contexts are
-#   always cleanly torn down between videos, not just between stages.
-#
-# Alternative: set --per_video true to process each video fully (1->3->456)
-# before moving to the next. Simpler but re-spawns more CUDA contexts.
+#   In both modes, every stage is an independent Python process, so
+#   CUDA contexts are always cleanly torn down between steps.
 #
 # Usage:
 #   bash batch_hires_fusion.sh <input_folder> [options]
 #
 # Options:
 #   same as run_hires_fusion.sh plus:
-#     --per_video BOOL        (false = stage-grouped, true = video-grouped; default: false)
+#     --per_video BOOL        (true = each video full pipeline then next,
+#                               false = all videos stage 1-2 -> all stage 3 -> all stage 4-6;
+#                               default: true)
 #     --stop_on_error BOOL    (false = keep going, log failures; default: false)
 # =============================================================================
 set -euo pipefail
@@ -59,7 +60,7 @@ DILATE=5
 BLUR_K=21
 BLUR_S=7.0
 PROC_LEN=-1
-PER_VIDEO="false"
+PER_VIDEO="true"
 STOP_ON_ERR="false"
 
 PRE_TRAINED="./weights/stable-video-diffusion-img2vid-xt-1-1"
@@ -151,11 +152,15 @@ run_one_stage () {
 }
 
 if [ "$PER_VIDEO" = "true" ]; then
-    # ---- Strategy B: full pipeline per video ----
+    # ---- Strategy A (default): full pipeline per video ----
+    batch_start=$(date +%s)
+    idx=0
     for v in "${VIDEOS[@]}"; do
+        idx=$((idx + 1))
+        video_start=$(date +%s)
         echo ""
         echo "============================================================"
-        echo "  VIDEO: $v"
+        echo "  [$idx/$N]  VIDEO: $v"
         echo "============================================================"
         set +e
         bash run_hires_fusion.sh "$v" \
@@ -173,18 +178,29 @@ if [ "$PER_VIDEO" = "true" ]; then
             --stereocrafter_path  "$STEREOCRAFTER"
         rc=$?
         set -e
+        elapsed=$(( $(date +%s) - video_start ))
         if [ $rc -eq 0 ]; then
             SUCCESS_LIST+=("$v")
+            echo "[$idx/$N] DONE in ${elapsed}s: $v"
         else
             FAIL_LIST+=("$v")
+            echo "[$idx/$N] FAIL (rc=$rc, ${elapsed}s): $v"
             if [ "$STOP_ON_ERR" = "true" ]; then
-                echo "stop_on_error=true, aborting."
+                echo "stop_on_error=true, aborting after ${idx}/${N}."
                 exit $rc
             fi
         fi
+        total_elapsed=$(( $(date +%s) - batch_start ))
+        remaining=$(( N - idx ))
+        if [ $idx -gt 0 ] && [ $remaining -gt 0 ]; then
+            avg=$(( total_elapsed / idx ))
+            eta=$(( avg * remaining ))
+            eta_min=$(( eta / 60 ))
+            echo "[progress] ${idx}/${N} done, elapsed ${total_elapsed}s, est. remaining ~${eta_min}min"
+        fi
     done
 else
-    # ---- Strategy A: stage-grouped ----
+    # ---- Strategy B: stage-grouped (opt-in with --per_video false) ----
     echo "============================================================"
     echo "  PASS 1/3: Stage 1-2 (DepthCrafter + 4K splat) for all videos"
     echo "============================================================"
