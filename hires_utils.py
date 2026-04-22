@@ -1,0 +1,200 @@
+"""
+Shared utilities for the hires fusion pipeline.
+
+Split-script design (stage12 / stage3 / stage456) requires a common place
+for I/O helpers, parameter-suffix encoding, and path construction so that
+each stage writes files the next stage can find deterministically.
+"""
+
+from __future__ import annotations
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import cv2
+
+
+# =============================================================================
+# Filename suffix for non-default parameter encoding
+# =============================================================================
+def build_param_suffix(
+    max_disp: float = 20.0,
+    depth_res: int = 1920,
+    upscale_method: str = "bicubic",
+    tile_num: int = 2,
+) -> str:
+    """
+    Encode non-default hires-fusion params into a filename suffix so runs
+    with different params don't clobber each other.
+
+    Defaults that match the CLI defaults produce an empty suffix (clean names).
+    """
+    bits = []
+    if max_disp != 20.0:
+        bits.append(f"md{int(max_disp)}" if max_disp == int(max_disp) else f"md{max_disp}")
+    if depth_res != 1920:
+        bits.append(f"dr{depth_res}")
+    if upscale_method != "bicubic":
+        bits.append(f"up{upscale_method[:3]}")
+    if tile_num != 2:
+        bits.append(f"tn{tile_num}")
+    return ("_" + "_".join(bits)) if bits else ""
+
+
+# =============================================================================
+# Deterministic paths for all stage outputs
+# =============================================================================
+def stage_paths(save_dir: str, stem: str, suffix: str) -> dict:
+    """
+    Return canonical per-stage output paths for a given video stem.
+
+    Each stage reads from these paths and writes to them, so skip_existing
+    works by checking file existence, and separate stages can be re-run
+    individually.
+    """
+    base = os.path.join(save_dir, stem)
+    return {
+        # Stage 1-2 outputs (CUDA heavy: DepthCrafter + Forward_Warp)
+        "warped":      f"{base}_stage2_4k_warped{suffix}.mp4",
+        "mask":        f"{base}_stage2_4k_mask{suffix}.mp4",
+        "depthvis":    f"{base}_stage2_depthvis{suffix}.mp4",
+        "stage12_meta": f"{base}_stage2_meta{suffix}.txt",  # records H/W/fps/N
+
+        # Stage 3 outputs (CUDA heavy: StereoCrafter Stage 2 UNet)
+        "grid":        f"{base}_stage3_1920_grid{suffix}.mp4",
+        # StereoCrafter's inpainting_inference.py appends '_inpainting_results_sbs'
+        # to the input video's stem when writing the SBS result.
+        "inpaint_sbs": f"{base}_stage3_1920_grid{suffix}_inpainting_results_sbs.mp4",
+
+        # Stage 4-6 outputs (CPU: upsample + fusion + SBS compose)
+        "fused":       f"{base}_stage5_4k_fused_right{suffix}.mp4",
+        "final":       f"{base}_final_sbs_halfwidth{suffix}.mp4",
+
+        # Debug log from StereoCrafter Stage 2 subprocess
+        "stage3_log":  f"{base}_stage3_stderr{suffix}.log",
+    }
+
+
+# =============================================================================
+# Video I/O — ffmpeg-based to avoid OpenCV mp4v 4K incompatibility with decord
+# =============================================================================
+def read_video(path: str, process_length: int = -1) -> tuple[np.ndarray, float]:
+    """Read the entire video to (N, H, W, 3) uint8 RGB. Returns (frames, fps)."""
+    from decord import VideoReader, cpu
+    vr = VideoReader(path, ctx=cpu(0))
+    fps = float(vr.get_avg_fps())
+    n = len(vr) if process_length < 0 else min(process_length, len(vr))
+    frames = vr.get_batch(list(range(n))).asnumpy()
+    return frames, fps
+
+
+def write_video_ffmpeg(path: str, frames: np.ndarray, fps: float, crf: int = 16) -> None:
+    """
+    Write (N, H, W, 3) uint8 RGB to path using libx264 yuv420p via ffmpeg.
+
+    Prefer over OpenCV's mp4v, which produces decord-incompatible files at 4K.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    N, H, W, _ = frames.shape
+    if shutil.which("ffmpeg") is None:
+        print("[write_video] ffmpeg not found, using cv2 mp4v fallback")
+        out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
+        for f in frames:
+            out.write(cv2.cvtColor(f, cv2.COLOR_RGB2BGR))
+        out.release()
+        return
+
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{W}x{H}", "-r", str(fps),
+        "-i", "-",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
+        "-an", path,
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for f in frames:
+        proc.stdin.write(f.tobytes())
+    proc.stdin.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg failed with rc={rc} for {path}")
+
+
+def write_meta(path: str, *, H: int, W: int, fps: float, N: int) -> None:
+    """Save a tiny text file recording original video dimensions for downstream stages."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write(f"H {H}\nW {W}\nfps {fps}\nN {N}\n")
+
+
+def read_meta(path: str) -> dict:
+    """Read the meta file from stage 1-2."""
+    d = {}
+    with open(path) as f:
+        for line in f:
+            k, v = line.strip().split(maxsplit=1)
+            d[k] = v
+    return {
+        "H": int(d["H"]),
+        "W": int(d["W"]),
+        "fps": float(d["fps"]),
+        "N": int(d["N"]),
+    }
+
+
+# =============================================================================
+# Image ops used by multiple stages
+# =============================================================================
+INTERP_MAP = {
+    "bicubic":  cv2.INTER_CUBIC,
+    "lanczos":  cv2.INTER_LANCZOS4,
+    "bilinear": cv2.INTER_LINEAR,
+    "area":     cv2.INTER_AREA,
+}
+
+
+def supported_video_ext() -> tuple[str, ...]:
+    """Video file extensions that the batch runner picks up."""
+    return (".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm")
+
+
+def list_videos_in_folder(folder: str) -> list[str]:
+    """Return sorted list of video file paths inside a folder (non-recursive)."""
+    exts = supported_video_ext()
+    out = []
+    for name in sorted(os.listdir(folder)):
+        p = os.path.join(folder, name)
+        if os.path.isfile(p) and name.lower().endswith(exts):
+            out.append(p)
+    return out
+
+
+def resolve_input(input_arg: str) -> list[str]:
+    """
+    Accept a file OR a folder.
+
+    - File: return [input_arg] if extension is a known video format.
+    - Folder: return sorted list of videos inside it.
+    - Missing: raise.
+    """
+    if not os.path.exists(input_arg):
+        raise FileNotFoundError(f"input does not exist: {input_arg}")
+    if os.path.isfile(input_arg):
+        if input_arg.lower().endswith(supported_video_ext()):
+            return [input_arg]
+        raise ValueError(
+            f"not a recognized video file: {input_arg} "
+            f"(expected {supported_video_ext()})"
+        )
+    if os.path.isdir(input_arg):
+        vids = list_videos_in_folder(input_arg)
+        if not vids:
+            raise FileNotFoundError(
+                f"no videos found in {input_arg} "
+                f"(looking for {supported_video_ext()})"
+            )
+        return vids
+    raise ValueError(f"input is neither file nor directory: {input_arg}")

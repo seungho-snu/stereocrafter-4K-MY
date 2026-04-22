@@ -1,0 +1,239 @@
+#!/bin/bash
+# =============================================================================
+# Hi-res Fusion - Batch Wrapper
+# =============================================================================
+# Process every video in a folder through the hi-res fusion pipeline.
+#
+# Strategy (chosen for supercomputer-safe GPU usage):
+#   Group by stage across all videos, not by video across all stages:
+#
+#     Stage 1-2 for video A  (one python process)
+#       ↓ process exits, GPU released
+#     Stage 1-2 for video B
+#       ↓ process exits
+#     ... (all videos through stage 1-2) ...
+#
+#     Stage 3 for video A
+#       ↓ (spawns its own subprocess for StereoCrafter)
+#     Stage 3 for video B
+#     ...
+#
+#     Stage 4-6 for video A  (CPU only, no GPU worry)
+#     Stage 4-6 for video B
+#
+#   Each stage-N call is an independent Python process, so GPU contexts are
+#   always cleanly torn down between videos, not just between stages.
+#
+# Alternative: set --per_video true to process each video fully (1->3->456)
+# before moving to the next. Simpler but re-spawns more CUDA contexts.
+#
+# Usage:
+#   bash batch_hires_fusion.sh <input_folder> [options]
+#
+# Options:
+#   same as run_hires_fusion.sh plus:
+#     --per_video BOOL        (false = stage-grouped, true = video-grouped; default: false)
+#     --stop_on_error BOOL    (false = keep going, log failures; default: false)
+# =============================================================================
+set -euo pipefail
+
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 <input_folder> [options]"
+    echo "See --help in run_hires_fusion.sh for full option list."
+    exit 1
+fi
+
+INPUT_FOLDER="$1"; shift
+
+if [ ! -d "$INPUT_FOLDER" ]; then
+    echo "[ERROR] not a folder: $INPUT_FOLDER"
+    exit 1
+fi
+
+SAVE_DIR="./outputs_hires_fusion"
+DEPTH_RES=1920
+MAX_DISP=20.0
+TILE_NUM=2
+UPSCALE="bicubic"
+DILATE=5
+BLUR_K=21
+BLUR_S=7.0
+PROC_LEN=-1
+PER_VIDEO="false"
+STOP_ON_ERR="false"
+
+PRE_TRAINED="./weights/stable-video-diffusion-img2vid-xt-1-1"
+DEPTHCRAFTER="./weights/DepthCrafter"
+STEREOCRAFTER="./weights/StereoCrafter"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --save_dir)            SAVE_DIR="$2"; shift 2 ;;
+        --depth_res)           DEPTH_RES="$2"; shift 2 ;;
+        --max_disp)            MAX_DISP="$2"; shift 2 ;;
+        --tile_num)            TILE_NUM="$2"; shift 2 ;;
+        --upscale_method)      UPSCALE="$2"; shift 2 ;;
+        --dilate_size)         DILATE="$2"; shift 2 ;;
+        --blur_ksize)          BLUR_K="$2"; shift 2 ;;
+        --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --process_length)      PROC_LEN="$2"; shift 2 ;;
+        --per_video)           PER_VIDEO="$2"; shift 2 ;;
+        --stop_on_error)       STOP_ON_ERR="$2"; shift 2 ;;
+        --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
+        --depthcrafter_path)   DEPTHCRAFTER="$2"; shift 2 ;;
+        --stereocrafter_path)  STEREOCRAFTER="$2"; shift 2 ;;
+        *) echo "[ERROR] unknown option: $1"; exit 1 ;;
+    esac
+done
+
+# Collect video list using Python helper (respects same ext set)
+mapfile -t VIDEOS < <(python -c "
+from hires_utils import list_videos_in_folder
+for p in list_videos_in_folder('$INPUT_FOLDER'):
+    print(p)
+")
+
+N=${#VIDEOS[@]}
+if [ "$N" -eq 0 ]; then
+    echo "[ERROR] no videos found in $INPUT_FOLDER"
+    exit 1
+fi
+
+echo "batch_hires_fusion:"
+echo "  folder           = $INPUT_FOLDER"
+echo "  videos           = $N"
+echo "  save_dir         = $SAVE_DIR"
+echo "  depth_res        = $DEPTH_RES"
+echo "  max_disp         = $MAX_DISP"
+echo "  tile_num         = $TILE_NUM"
+echo "  upscale_method   = $UPSCALE"
+echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
+echo "  per_video        = $PER_VIDEO"
+echo "  stop_on_error    = $STOP_ON_ERR"
+echo ""
+echo "Video list:"
+for v in "${VIDEOS[@]}"; do echo "  - $v"; done
+echo ""
+
+declare -a SUCCESS_LIST
+declare -a FAIL_LIST
+
+run_one_stage () {
+    # Args: <stage_tag> <video_path> <only_stage_value>
+    local TAG="$1"; local VID="$2"; local STAGE="$3"
+    echo "--- [$TAG] $VID ---"
+    set +e
+    bash run_hires_fusion.sh "$VID" \
+        --save_dir            "$SAVE_DIR" \
+        --depth_res           "$DEPTH_RES" \
+        --max_disp            "$MAX_DISP" \
+        --tile_num            "$TILE_NUM" \
+        --upscale_method      "$UPSCALE" \
+        --dilate_size         "$DILATE" \
+        --blur_ksize          "$BLUR_K" \
+        --blur_sigma          "$BLUR_S" \
+        --process_length      "$PROC_LEN" \
+        --pre_trained_path    "$PRE_TRAINED" \
+        --depthcrafter_path   "$DEPTHCRAFTER" \
+        --stereocrafter_path  "$STEREOCRAFTER" \
+        --only_stage          "$STAGE"
+    local rc=$?
+    set -e
+    if [ $rc -ne 0 ]; then
+        echo "[FAIL] $TAG on $VID (rc=$rc)"
+        FAIL_LIST+=("$TAG:$VID")
+        if [ "$STOP_ON_ERR" = "true" ]; then
+            echo "stop_on_error=true, aborting."
+            exit $rc
+        fi
+    fi
+    return $rc
+}
+
+if [ "$PER_VIDEO" = "true" ]; then
+    # ---- Strategy B: full pipeline per video ----
+    for v in "${VIDEOS[@]}"; do
+        echo ""
+        echo "============================================================"
+        echo "  VIDEO: $v"
+        echo "============================================================"
+        set +e
+        bash run_hires_fusion.sh "$v" \
+            --save_dir            "$SAVE_DIR" \
+            --depth_res           "$DEPTH_RES" \
+            --max_disp            "$MAX_DISP" \
+            --tile_num            "$TILE_NUM" \
+            --upscale_method      "$UPSCALE" \
+            --dilate_size         "$DILATE" \
+            --blur_ksize          "$BLUR_K" \
+            --blur_sigma          "$BLUR_S" \
+            --process_length      "$PROC_LEN" \
+            --pre_trained_path    "$PRE_TRAINED" \
+            --depthcrafter_path   "$DEPTHCRAFTER" \
+            --stereocrafter_path  "$STEREOCRAFTER"
+        rc=$?
+        set -e
+        if [ $rc -eq 0 ]; then
+            SUCCESS_LIST+=("$v")
+        else
+            FAIL_LIST+=("$v")
+            if [ "$STOP_ON_ERR" = "true" ]; then
+                echo "stop_on_error=true, aborting."
+                exit $rc
+            fi
+        fi
+    done
+else
+    # ---- Strategy A: stage-grouped ----
+    echo "============================================================"
+    echo "  PASS 1/3: Stage 1-2 (DepthCrafter + 4K splat) for all videos"
+    echo "============================================================"
+    for v in "${VIDEOS[@]}"; do
+        run_one_stage "stage12" "$v" "12" || true
+    done
+
+    echo ""
+    echo "============================================================"
+    echo "  PASS 2/3: Stage 3 (grid + StereoCrafter inpaint) for all videos"
+    echo "============================================================"
+    for v in "${VIDEOS[@]}"; do
+        run_one_stage "stage3" "$v" "3" || true
+    done
+
+    echo ""
+    echo "============================================================"
+    echo "  PASS 3/3: Stage 4-6 (upsample + fusion + SBS) for all videos"
+    echo "============================================================"
+    for v in "${VIDEOS[@]}"; do
+        run_one_stage "stage456" "$v" "456" || true
+    done
+
+    # Determine per-video success by final file presence
+    for v in "${VIDEOS[@]}"; do
+        stem=$(basename "$v"); stem="${stem%.*}"
+        # Build suffix same way as Python builds it. For simplicity, just check
+        # any final_sbs_halfwidth*.mp4 exists for this stem.
+        if ls "$SAVE_DIR/${stem}_final_sbs_halfwidth"*.mp4 > /dev/null 2>&1; then
+            SUCCESS_LIST+=("$v")
+        else
+            # already listed in FAIL_LIST if any stage failed; dedupe at print time
+            FAIL_LIST+=("$v")
+        fi
+    done
+fi
+
+# ---- Summary ----
+echo ""
+echo "============================================================"
+echo "  BATCH SUMMARY"
+echo "============================================================"
+echo "successes: ${#SUCCESS_LIST[@]}"
+for v in "${SUCCESS_LIST[@]}"; do echo "  OK   $v"; done
+# dedupe fail list
+if [ "${#FAIL_LIST[@]}" -gt 0 ]; then
+    echo "failures:"
+    # sort + unique
+    printf '%s\n' "${FAIL_LIST[@]}" | sort -u | while read f; do echo "  FAIL $f"; done
+fi
+echo ""
+echo "[batch_hires_fusion] DONE"

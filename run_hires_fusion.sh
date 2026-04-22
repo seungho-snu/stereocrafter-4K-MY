@@ -1,38 +1,40 @@
 #!/bin/bash
 # =============================================================================
-# Hi-res Fusion Inference Wrapper
+# Hi-res Fusion - Single Video Wrapper (3-stage split)
 # =============================================================================
-# 4K video -> half-width SBS 3840x2160 via:
-#   depth (1920) -> 4K warp -> 1920 inpaint -> 4K fusion -> half-width SBS
+# Runs stage 1-2, stage 3, and stage 4-6 as INDEPENDENT Python processes.
+# Each process exits before the next starts, so its CUDA context is fully
+# released by the OS. This fixes "CUDA error: CUDA-capable device(s) is/are
+# busy or unavailable" that can happen on exclusive-compute-mode GPUs (e.g.
+# some supercomputer scheduling policies).
+#
+# For batch processing, use batch_hires_fusion.sh
 #
 # Usage:
 #   bash run_hires_fusion.sh <input_video> [options]
 #
-# Options:
-#   --save_dir PATH          (default: ./outputs_hires_fusion)
-#   --depth_res N            (default: 1920; also 1280, 1024, -1)
+# Options (all optional):
+#   --save_dir PATH
+#   --depth_res N            (default: 1920; try 1280 if OOM)
 #   --max_disp N             (default: 20.0)
 #   --tile_num N             (default: 2)
-#   --upscale_method NAME    (default: bicubic; also lanczos, bilinear)
-#   --dilate_size N          (default: 5)
-#   --blur_ksize N           (default: 21)
-#   --blur_sigma N           (default: 7.0)
-#   --process_length N       (default: -1, all frames)
-#
-# Examples:
-#   bash run_hires_fusion.sh /data/video.mp4
-#   bash run_hires_fusion.sh /data/video.mp4 --depth_res 1280 --max_disp 30
+#   --upscale_method NAME    (bicubic / lanczos / bilinear)
+#   --dilate_size N          (feather: default 5)
+#   --blur_ksize N           (feather: default 21)
+#   --blur_sigma N           (feather: default 7.0)
+#   --process_length N       (default -1 = all frames)
+#   --only_stage N           (12 = only stage12, 3 = only stage3, 456 = only stage456)
 # =============================================================================
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-    echo "Usage: $0 <input_video> [--save_dir ...] [--depth_res ...] [--max_disp ...] [--tile_num ...] [--upscale_method ...]"
+    echo "Usage: $0 <input_video> [options]"
     exit 1
 fi
 
-INPUT="$1"
-shift
+INPUT="$1"; shift
 
+# Defaults
 SAVE_DIR="./outputs_hires_fusion"
 DEPTH_RES=1920
 MAX_DISP=20.0
@@ -42,27 +44,27 @@ DILATE=5
 BLUR_K=21
 BLUR_S=7.0
 PROC_LEN=-1
+ONLY_STAGE=0
 
-# Model paths (edit if needed)
 PRE_TRAINED="./weights/stable-video-diffusion-img2vid-xt-1-1"
 DEPTHCRAFTER="./weights/DepthCrafter"
 STEREOCRAFTER="./weights/StereoCrafter"
 
-# Parse named flags
 while [ $# -gt 0 ]; do
     case "$1" in
-        --save_dir)         SAVE_DIR="$2"; shift 2 ;;
-        --depth_res)        DEPTH_RES="$2"; shift 2 ;;
-        --max_disp)         MAX_DISP="$2"; shift 2 ;;
-        --tile_num)         TILE_NUM="$2"; shift 2 ;;
-        --upscale_method)   UPSCALE="$2"; shift 2 ;;
-        --dilate_size)      DILATE="$2"; shift 2 ;;
-        --blur_ksize)       BLUR_K="$2"; shift 2 ;;
-        --blur_sigma)       BLUR_S="$2"; shift 2 ;;
-        --process_length)   PROC_LEN="$2"; shift 2 ;;
-        --pre_trained_path) PRE_TRAINED="$2"; shift 2 ;;
-        --depthcrafter_path) DEPTHCRAFTER="$2"; shift 2 ;;
-        --stereocrafter_path) STEREOCRAFTER="$2"; shift 2 ;;
+        --save_dir)            SAVE_DIR="$2"; shift 2 ;;
+        --depth_res)           DEPTH_RES="$2"; shift 2 ;;
+        --max_disp)            MAX_DISP="$2"; shift 2 ;;
+        --tile_num)            TILE_NUM="$2"; shift 2 ;;
+        --upscale_method)      UPSCALE="$2"; shift 2 ;;
+        --dilate_size)         DILATE="$2"; shift 2 ;;
+        --blur_ksize)          BLUR_K="$2"; shift 2 ;;
+        --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --process_length)      PROC_LEN="$2"; shift 2 ;;
+        --only_stage)          ONLY_STAGE="$2"; shift 2 ;;
+        --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
+        --depthcrafter_path)   DEPTHCRAFTER="$2"; shift 2 ;;
+        --stereocrafter_path)  STEREOCRAFTER="$2"; shift 2 ;;
         *) echo "[ERROR] unknown option: $1"; exit 1 ;;
     esac
 done
@@ -74,19 +76,58 @@ echo "  depth_res        = $DEPTH_RES"
 echo "  max_disp         = $MAX_DISP"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
-echo "  feather          = dilate=$DILATE blur=$BLUR_K sigma=$BLUR_S"
+echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
+echo "  process_length   = $PROC_LEN"
+if [ "$ONLY_STAGE" != "0" ]; then
+    echo "  only_stage       = $ONLY_STAGE"
+fi
+echo ""
 
-python hires_fusion_inference.py \
-    --input_video        "$INPUT" \
-    --save_dir           "$SAVE_DIR" \
-    --depth_res          "$DEPTH_RES" \
-    --max_disp           "$MAX_DISP" \
-    --tile_num           "$TILE_NUM" \
-    --upscale_method     "$UPSCALE" \
-    --dilate_size        "$DILATE" \
-    --blur_ksize         "$BLUR_K" \
-    --blur_sigma         "$BLUR_S" \
-    --process_length     "$PROC_LEN" \
-    --pre_trained_path   "$PRE_TRAINED" \
-    --depthcrafter_path  "$DEPTHCRAFTER" \
-    --stereocrafter_path "$STEREOCRAFTER"
+# ---- Stage 1-2: DepthCrafter + 4K splat ----
+if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
+    echo "=== Stage 1-2: DepthCrafter + 4K splat ==="
+    python stage12_depth_splat.py \
+        --input_video        "$INPUT" \
+        --save_dir           "$SAVE_DIR" \
+        --depth_res          "$DEPTH_RES" \
+        --max_disp           "$MAX_DISP" \
+        --upscale_method     "$UPSCALE" \
+        --tile_num           "$TILE_NUM" \
+        --process_length     "$PROC_LEN" \
+        --pre_trained_path   "$PRE_TRAINED" \
+        --depthcrafter_path  "$DEPTHCRAFTER"
+    echo ""
+fi
+
+# ---- Stage 3: Grid + StereoCrafter Stage 2 ----
+if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "3" ]; then
+    echo "=== Stage 3: grid compose + StereoCrafter inpainting ==="
+    python stage3_grid_inpaint.py \
+        --input_video         "$INPUT" \
+        --save_dir            "$SAVE_DIR" \
+        --depth_res           "$DEPTH_RES" \
+        --max_disp            "$MAX_DISP" \
+        --upscale_method      "$UPSCALE" \
+        --tile_num            "$TILE_NUM" \
+        --pre_trained_path    "$PRE_TRAINED" \
+        --stereocrafter_path  "$STEREOCRAFTER"
+    echo ""
+fi
+
+# ---- Stage 4-6: Upsample + Fusion + Half-width SBS ----
+if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
+    echo "=== Stage 4-6: upsample + feather fusion + half-width SBS ==="
+    python stage456_fusion_sbs.py \
+        --input_video      "$INPUT" \
+        --save_dir         "$SAVE_DIR" \
+        --depth_res        "$DEPTH_RES" \
+        --max_disp         "$MAX_DISP" \
+        --upscale_method   "$UPSCALE" \
+        --tile_num         "$TILE_NUM" \
+        --dilate_size      "$DILATE" \
+        --blur_ksize       "$BLUR_K" \
+        --blur_sigma       "$BLUR_S"
+    echo ""
+fi
+
+echo "[run_hires_fusion] DONE: $INPUT"

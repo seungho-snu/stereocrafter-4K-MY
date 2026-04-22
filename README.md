@@ -250,19 +250,48 @@ Hi-res Fusion solves this by running geometry and diffusion at **different resol
 
 ### Quick start
 
+Single video:
 ```bash
 bash run_hires_fusion.sh /path/to/video_4k.mp4
 ```
 
-Output: `./outputs_hires_fusion/<name>_final_sbs_halfwidth.mp4` (3840×2160, half-width SBS).
+Batch (entire folder of videos):
+```bash
+bash batch_hires_fusion.sh /path/to/videos_4k/
+```
 
-Intermediate files (each stage writes an mp4 so you can re-run only what failed):
-- `<name>_stage2_4k_warped.mp4` — 4K splat, holes present, detail preserved
-- `<name>_stage2_4k_mask.mp4` — 4K occlusion mask
-- `<name>_stage3_1920_grid.mp4` — downsampled 2×2 grid input to Stage 2
-- `<name>_stage3_1920_grid_inpainting_results_sbs.mp4` — Stage 2 output (1920)
-- `<name>_stage5_4k_fused_right.mp4` — 4K fused right eye (sharp + hole-free)
-- `<name>_final_sbs_halfwidth.mp4` — **final output**
+Output: `./outputs_hires_fusion/<stem>_final_sbs_halfwidth.mp4` (3840×2160, half-width SBS).
+
+### 3-stage split architecture
+
+The pipeline is split into three independent Python scripts, each invoked as its own OS process by the shell wrapper. The reason is GPU context handling: on shared/exclusive-compute GPUs (e.g. some supercomputer queues) a single long-running Python process holding a CUDA context can prevent its own child subprocesses from allocating GPU memory, producing `CUDA error: CUDA-capable device(s) is/are busy or unavailable`. Putting each stage in its own process and letting it exit fully solves this.
+
+| Script | Work | GPU? |
+|---|---|---|
+| `stage12_depth_splat.py` | DepthCrafter @ depth_res → bicubic up to 4K → 4K forward warp | Yes (~20-30 GB) |
+| `stage3_grid_inpaint.py` | Compose 2×2 grid at 1920 → call StereoCrafter `inpainting_inference.py` as subprocess | Yes (~30 GB for child) |
+| `stage456_fusion_sbs.py` | Upsample inpaint 1920→4K → alpha-feather fuse → half-width SBS | No (pure numpy/cv2) |
+
+Each script writes standardized intermediate files so you can re-run any single stage independently:
+
+```bash
+# Re-run just stage 456 with different feather params after stage 3 succeeded
+bash run_hires_fusion.sh video.mp4 --only_stage 456 \
+    --dilate_size 7 --blur_sigma 10
+```
+
+### Intermediate files
+
+Each stage writes an mp4 so you can re-run only what failed:
+- `<stem>_stage2_4k_warped.mp4` — 4K splat, holes present, detail preserved
+- `<stem>_stage2_4k_mask.mp4` — 4K occlusion mask
+- `<stem>_stage2_depthvis.mp4` — 4K depth visualization (needed by Stage 3 grid)
+- `<stem>_stage2_meta.txt` — H/W/fps/N recorded for downstream stages
+- `<stem>_stage3_1920_grid.mp4` — downsampled 2×2 grid input to Stage 2
+- `<stem>_stage3_1920_grid_inpainting_results_sbs.mp4` — Stage 2 output (1920)
+- `<stem>_stage3_stderr.log` — full stderr from the StereoCrafter subprocess
+- `<stem>_stage5_4k_fused_right.mp4` — 4K fused right eye (sharp + hole-free)
+- `<stem>_final_sbs_halfwidth.mp4` — **final output**
 
 ### Options
 
@@ -276,8 +305,18 @@ Intermediate files (each stage writes an mp4 so you can re-run only what failed)
 | `--blur_ksize N` | 21 | Feather: Gaussian kernel (must be odd) |
 | `--blur_sigma N` | 7.0 | Feather: Gaussian sigma |
 | `--process_length N` | -1 | Limit frame count for quick tests |
+| `--only_stage N` | 0 | Run only one stage (`12` / `3` / `456`). Default `0` = all |
 
 Non-default values are encoded in filenames (`_md30_dr1280_uplan`) so parameter sweeps don't clobber each other.
+
+### Batch options (`batch_hires_fusion.sh` only)
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--per_video BOOL` | `false` | `false` = stage-grouped (all videos through stage 1-2, then all through stage 3, then all through stage 4-6). `true` = full pipeline per video. |
+| `--stop_on_error BOOL` | `false` | If `true`, abort the whole batch on the first failure. |
+
+Stage-grouped is the default because it minimizes total model load cost (DepthCrafter loaded once per stage pass, not once per video).
 
 ### Why does this help?
 
