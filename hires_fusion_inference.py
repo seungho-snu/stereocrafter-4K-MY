@@ -506,9 +506,19 @@ def main(
             torch.cuda.ipc_collect()
 
         # Call StereoCrafter Stage 2 as a subprocess (inpainting_inference.py).
-        # Pipe stdout/stderr live so any error message (OOM, assertion, etc.)
-        # is visible in the caller's terminal instead of being swallowed.
+        #
+        # Subprocess debugging note:
+        # We've seen cases where the child crashes but its stderr does not
+        # make it back to the parent terminal before the parent's next print
+        # overwrites it (buffering differences on certain hosts — e.g. the
+        # supercomputer's Exceed TurboX xterm). To guarantee we can see the
+        # real error, we capture stderr to a log file AND stream it live.
         print("[stage 3] calling StereoCrafter inpainting_inference.py ...")
+        log_path = os.path.join(save_dir, "stage3_stderr.log")
+
+        # Use the SAME python interpreter as the parent. Critical on uv-managed
+        # .venv environments where PATH inheritance is subtle; sys.executable
+        # gives the absolute path to the venv's python.
         cmd = [
             sys.executable, "-u",             # unbuffered so output streams live
             "inpainting_inference.py",
@@ -519,14 +529,50 @@ def main(
             "--tile_num",          str(tile_num),
         ]
         print(f"[stage 3] $ {' '.join(cmd)}")
-        # stdout=None, stderr=None => inherit parent's streams => visible.
-        # Never use capture_output or stdout=PIPE here unless we also print.
-        rc = subprocess.call(cmd, stdout=None, stderr=None)
+        print(f"[stage 3]   (full stderr also being written to {log_path})")
+
+        # Force the child to inherit the parent's env explicitly. This should
+        # be the default, but being explicit rules out weird uv/venv behavior.
+        # Also force PYTHONUNBUFFERED=1 for belt-and-suspenders.
+        child_env = os.environ.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
+
+        # We use Popen so we can tee stderr to a log file while also streaming
+        # the child's output live to the parent's terminal.
+        with open(log_path, "w") as log_f:
+            log_f.write(f"# cmd: {' '.join(cmd)}\n")
+            log_f.write(f"# pwd: {os.getcwd()}\n")
+            log_f.write(f"# python: {sys.executable}\n")
+            log_f.flush()
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,   # merge stderr into stdout
+                bufsize=1,                   # line-buffered
+                text=True,
+                env=child_env,
+            )
+            # Stream output live and tee to log file
+            for line in proc.stdout:
+                print(line, end="", flush=True)
+                log_f.write(line)
+                log_f.flush()
+            rc = proc.wait()
+
         if rc != 0:
+            # Read back the last ~60 lines from the log so we can print them
+            # prominently, since the parent terminal may have scrolled them away.
+            with open(log_path) as f:
+                log_lines = f.readlines()
+            tail = "".join(log_lines[-60:])
             raise RuntimeError(
-                f"StereoCrafter Stage 2 failed (rc={rc}). "
-                f"Check the error message above (look upward in the terminal). "
-                f"You can also try running it manually:\n"
+                f"StereoCrafter Stage 2 failed (rc={rc}).\n"
+                f"--- last 60 lines from {log_path} ---\n"
+                f"{tail}\n"
+                f"--- end of stderr log ---\n"
+                f"Full log: {log_path}\n"
+                f"Manual reproduction:\n"
                 f"  python inpainting_inference.py \\\n"
                 f"      --pre_trained_path {pre_trained_path} \\\n"
                 f"      --unet_path {stereocrafter_path} \\\n"
