@@ -69,6 +69,15 @@ def stage_paths(save_dir: str, stem: str, suffix: str) -> dict:
         "depthvis":    f"{base}_stage2_depthvis{suffix}.mp4",
         "stage12_meta": f"{base}_stage2_meta{suffix}.txt",  # records H/W/fps/N
 
+        # Stage 1-2 debug outputs (only written when --debug_dilation is on
+        # AND depth_dilate_size > 0). They capture the pre-dilation state of
+        # depth vis, warped view, and occlusion mask so the user can compare
+        # against the post-dilation versions above.
+        "depthvis_pre":      f"{base}_stage2_depthvis_predilate{suffix}.mp4",
+        "warped_pre":        f"{base}_stage2_4k_warped_predilate{suffix}.mp4",
+        "mask_pre":          f"{base}_stage2_4k_mask_predilate{suffix}.mp4",
+        "dilate_debug_grid": f"{base}_stage2_dilate_debug_grid{suffix}.mp4",
+
         # Stage 3 outputs (CUDA heavy: StereoCrafter Stage 2 UNet)
         "grid":        f"{base}_stage3_1920_grid{suffix}.mp4",
         # StereoCrafter's inpainting_inference.py appends '_inpainting_results_sbs'

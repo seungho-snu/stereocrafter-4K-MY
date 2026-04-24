@@ -20,6 +20,8 @@
 #   --tile_num N             (default: 2)
 #   --upscale_method NAME    (bicubic / lanczos / bilinear)
 #   --depth_dilate_size N    (4K depth max-filter kernel; 0 = off, try 5/7/11)
+#   --debug_dilation BOOL    (if True AND dilate_size>0, save pre-dilation
+#                             depth_vis/warped/mask + 2x3 comparison grid)
 #   --dilate_size N          (feather: default 5)
 #   --blur_ksize N           (feather: default 21)
 #   --blur_sigma N           (feather: default 7.0)
@@ -42,6 +44,7 @@ MAX_DISP=20.0
 TILE_NUM=2
 UPSCALE="bicubic"
 DEPTH_DILATE=0
+DEBUG_DILATION=False
 DILATE=5
 BLUR_K=21
 BLUR_S=7.0
@@ -60,6 +63,7 @@ while [ $# -gt 0 ]; do
         --tile_num)            TILE_NUM="$2"; shift 2 ;;
         --upscale_method)      UPSCALE="$2"; shift 2 ;;
         --depth_dilate_size)   DEPTH_DILATE="$2"; shift 2 ;;
+        --debug_dilation)      DEBUG_DILATION="$2"; shift 2 ;;
         --dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
@@ -80,6 +84,7 @@ echo "  max_disp         = $MAX_DISP"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
 echo "  depth_dilate     = $DEPTH_DILATE"
+echo "  debug_dilation   = $DEBUG_DILATION"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  process_length   = $PROC_LEN"
 if [ "$ONLY_STAGE" != "0" ]; then
@@ -98,6 +103,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
         --upscale_method     "$UPSCALE" \
         --tile_num           "$TILE_NUM" \
         --depth_dilate_size  "$DEPTH_DILATE" \
+        --debug_dilation     "$DEBUG_DILATION" \
         --process_length     "$PROC_LEN" \
         --pre_trained_path   "$PRE_TRAINED" \
         --depthcrafter_path  "$DEPTHCRAFTER"

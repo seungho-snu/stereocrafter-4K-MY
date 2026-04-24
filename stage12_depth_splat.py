@@ -50,15 +50,13 @@ def _run_depthcrafter(
     process_length: int,
     target_h: int,
     target_w: int,
-    depth_dilate_size: int = 0,
 ):
     """DepthCrafter at depth_res, then bicubic-upsample depth to 4K.
 
-    If depth_dilate_size > 0, a grayscale max-filter (cv2.dilate on float32)
-    of that kernel size is applied per-frame AFTER the 4K upsample and
-    min-max normalization, BEFORE visualization. This sharpens foreground
-    silhouettes that bicubic upsampling softened, at the cost of a few-pixel
-    foreground bleed.
+    Returns (depth_up, vis_f32, fps, n). `depth_up` is normalized to [0, 1]
+    and is NOT dilated -- dilation is handled by the caller so that the
+    pre-dilation depth can optionally be kept for debug visualization.
+    `vis_f32` is the colorized depth of the pre-dilation (raw) depth.
     """
     from dependency.DepthCrafter.depthcrafter.depth_crafter_ppl import DepthCrafterPipeline
     from dependency.DepthCrafter.depthcrafter.unet import (
@@ -107,20 +105,7 @@ def _run_depthcrafter(
 
     depth_up = (depth_up - depth_up.min()) / (depth_up.max() - depth_up.min() + 1e-8)
 
-    # Optional: grayscale max-filter (dilation) on the 4K depth map.
-    # Purpose: bicubic upsample creates soft ramps at object silhouettes,
-    # which warp to intermediate positions and cause "smeared" boundary
-    # artifacts. Dilating (max filter) assigns those ramp pixels the
-    # foreground depth value, so they warp cleanly with the foreground.
-    # Typical values for 4K: 5, 7, 9, 11. 0 = off.
-    if depth_dilate_size and depth_dilate_size > 0:
-        k = int(depth_dilate_size) | 1  # force odd
-        kernel = np.ones((k, k), np.uint8)
-        for i in range(depth_up.shape[0]):
-            depth_up[i] = cv2.dilate(depth_up[i], kernel, iterations=1)
-        print(f"[stage1] depth dilated with {k}x{k} kernel (after 4K upsample)")
-
-    vis = vis_sequence_depth(depth_up)  # (N, H, W, 3) float32 [0, 1]
+    vis = vis_sequence_depth(depth_up)  # (N, H, W, 3) float32 [0, 1], pre-dilation
 
     del pipe, unet, t, t_up
     torch.cuda.empty_cache()
@@ -191,6 +176,105 @@ def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4):
 
 
 # =============================================================================
+# Dilation + debug helpers
+# =============================================================================
+def _dilate_depth_inplace(depth_4k: np.ndarray, depth_dilate_size: int) -> int:
+    """
+    Per-frame grayscale max-filter (cv2.dilate on float32) applied in-place.
+    Returns the effective (odd-forced) kernel size actually used.
+
+    Rationale: bicubic upsample creates soft ramps at object silhouettes.
+    Those ramp pixels have intermediate depth values and get forward-warped
+    to intermediate positions, producing "smeared" boundary pixels. Dilating
+    promotes ramp pixels to full foreground depth so the silhouette warps
+    cleanly at the cost of a ceil(k/2) px foreground bleed.
+    """
+    k = int(depth_dilate_size) | 1  # force odd
+    kernel = np.ones((k, k), np.uint8)
+    for i in range(depth_4k.shape[0]):
+        depth_4k[i] = cv2.dilate(depth_4k[i], kernel, iterations=1)
+    return k
+
+
+def _depth_to_vis_u8(depth: np.ndarray) -> np.ndarray:
+    """(N, H, W) float32 in [0,1] -> (N, H, W, 3) uint8 colorized depth."""
+    from dependency.DepthCrafter.depthcrafter.utils import vis_sequence_depth
+    vis = vis_sequence_depth(depth)  # float32 [0, 1]
+    return np.clip(vis * 255.0, 0, 255).astype(np.uint8)
+
+
+def _compose_dilation_debug_grid(paths: dict, fps: float, k_eff: int) -> None:
+    """
+    Read the six pre/post mp4s written during stage 1-2 and compose a 2x3
+    debug grid at 4K (each panel 1280x1080):
+
+        row 1 = PRE-DILATION  | depth_vis | mask | warped
+        row 2 = POST-DILATION | depth_vis | mask | warped
+
+    Reading happens one video at a time and each is immediately resized to
+    panel size, so peak memory stays modest even with long 4K inputs.
+    """
+    from hires_utils import read_video, write_video_ffmpeg
+
+    # Panel size: 4K / (3 cols, 2 rows) = 1280x1080
+    PW = 1280
+    PH = 1080
+    GW = PW * 3  # 3840
+    GH = PH * 2  # 2160
+
+    def _read_and_resize(path):
+        vid, _ = read_video(path)
+        N = vid.shape[0]
+        out = np.empty((N, PH, PW, 3), dtype=np.uint8)
+        for i in range(N):
+            out[i] = cv2.resize(vid[i], (PW, PH), interpolation=cv2.INTER_AREA)
+        del vid
+        gc.collect()
+        return out
+
+    print("[stage 2 debug] composing dilation debug grid (2x3 @ 4K)...")
+    dv_pre  = _read_and_resize(paths["depthvis_pre"])
+    dv_post = _read_and_resize(paths["depthvis"])
+    ma_pre  = _read_and_resize(paths["mask_pre"])
+    ma_post = _read_and_resize(paths["mask"])
+    wa_pre  = _read_and_resize(paths["warped_pre"])
+    wa_post = _read_and_resize(paths["warped"])
+
+    N = dv_pre.shape[0]
+    grid = np.zeros((N, GH, GW, 3), dtype=np.uint8)
+    for t in range(N):
+        # row 1: pre
+        grid[t, 0:PH,    0:PW      ] = dv_pre[t]
+        grid[t, 0:PH,    PW:2*PW   ] = ma_pre[t]
+        grid[t, 0:PH,    2*PW:GW   ] = wa_pre[t]
+        # row 2: post
+        grid[t, PH:GH,   0:PW      ] = dv_post[t]
+        grid[t, PH:GH,   PW:2*PW   ] = ma_post[t]
+        grid[t, PH:GH,   2*PW:GW   ] = wa_post[t]
+
+    # Text labels on every frame so they are readable while scrubbing
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    yellow = (0, 255, 255)  # BGR-ish but we pass RGB to ffmpeg -> user sees yellow-ish
+    white = (255, 255, 255)
+    for t in range(N):
+        # row banners (bottom-left of each row, large)
+        cv2.putText(grid[t], "PRE-DILATION",
+                    (20, PH - 20), font, 1.6, yellow, 3, cv2.LINE_AA)
+        cv2.putText(grid[t], f"POST-DILATION (k={k_eff})",
+                    (20, GH - 20), font, 1.6, yellow, 3, cv2.LINE_AA)
+        # column headers (top-left of each panel, small)
+        cv2.putText(grid[t], "depth_vis", (20, 50),       font, 1.0, white, 2, cv2.LINE_AA)
+        cv2.putText(grid[t], "mask",      (PW + 20, 50),  font, 1.0, white, 2, cv2.LINE_AA)
+        cv2.putText(grid[t], "warped",    (2*PW + 20, 50), font, 1.0, white, 2, cv2.LINE_AA)
+
+    write_video_ffmpeg(paths["dilate_debug_grid"], grid, fps)
+    print(f"[stage 2 debug] debug grid saved: {paths['dilate_debug_grid']}")
+
+    del dv_pre, dv_post, ma_pre, ma_post, wa_pre, wa_post, grid
+    gc.collect()
+
+
+# =============================================================================
 # Main
 # =============================================================================
 def main(
@@ -201,6 +285,7 @@ def main(
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
+    debug_dilation: bool = False,
     process_length: int = -1,
     splat_batch_size: int = 4,
     pre_trained_path: str = "./weights/stable-video-diffusion-img2vid-xt-1-1",
@@ -218,11 +303,17 @@ def main(
     )
     paths = stage_paths(save_dir, stem, suffix)
 
-    if (skip_existing
-            and os.path.exists(paths["warped"])
-            and os.path.exists(paths["mask"])
-            and os.path.exists(paths["depthvis"])
-            and os.path.exists(paths["stage12_meta"])):
+    is_dilation_on = bool(depth_dilate_size) and int(depth_dilate_size) > 0
+    want_debug = bool(debug_dilation) and is_dilation_on
+
+    # Figure out what files we need for skip_existing
+    required = [paths["warped"], paths["mask"], paths["depthvis"], paths["stage12_meta"]]
+    if want_debug:
+        required += [
+            paths["depthvis_pre"], paths["warped_pre"], paths["mask_pre"],
+            paths["dilate_debug_grid"],
+        ]
+    if skip_existing and all(os.path.exists(p) for p in required):
         print(f"[stage 1-2 SKIP] all Stage 1-2 outputs exist for {stem}")
         return 0
 
@@ -233,11 +324,10 @@ def main(
     N, H, W, _ = rgb_4k.shape
     print(f"[stage 1-2] {N} frames @ {H}x{W} @ {fps:.2f} fps")
 
-    # Stage 1: DepthCrafter + upsample to 4K
-    depth_4k, depth_vis_4k, fps_from_dc, n_from_dc = _run_depthcrafter(
+    # Stage 1: DepthCrafter + bicubic 4K upsample (NO dilation inside)
+    depth_4k, depth_vis_raw_f32, fps_from_dc, n_from_dc = _run_depthcrafter(
         input_video, depthcrafter_path, pre_trained_path,
         depth_res, process_length, H, W,
-        depth_dilate_size=depth_dilate_size,
     )
     # trust DepthCrafter-side n (= actual frames processed)
     if n_from_dc != N:
@@ -245,22 +335,65 @@ def main(
         rgb_4k = rgb_4k[:n_from_dc]
         N = n_from_dc
 
-    # Stage 2: 4K forward warp
-    print(f"[stage 2] 4K splat (max_disp={max_disp})")
+    # --- Debug branch: save pre-dilation outputs BEFORE mutating depth_4k ---
+    if want_debug:
+        print(f"[stage 2 debug] saving pre-dilation depth_vis, warped, mask")
+        pre_vis_u8 = np.clip(depth_vis_raw_f32 * 255.0, 0, 255).astype(np.uint8)
+        write_video_ffmpeg(paths["depthvis_pre"], pre_vis_u8, fps)
+        del pre_vis_u8
+        gc.collect()
+
+        print(f"[stage 2 debug] pre-dilation 4K splat (max_disp={max_disp})")
+        warped_pre, mask_pre = _run_splat_4k(
+            rgb_4k, depth_4k, max_disp, splat_batch_size,
+        )
+        write_video_ffmpeg(paths["warped_pre"], warped_pre, fps)
+        write_video_ffmpeg(paths["mask_pre"],
+                           np.stack([mask_pre]*3, axis=-1), fps)
+        del warped_pre, mask_pre
+        gc.collect()
+
+    # --- Dilate in place (if enabled) ---
+    k_eff = 0
+    if is_dilation_on:
+        k_eff = _dilate_depth_inplace(depth_4k, depth_dilate_size)
+        print(f"[stage 1.5] depth dilated in place with {k_eff}x{k_eff} kernel")
+        # depth changed -> recompute vis for the post-dilation output
+        depth_vis_u8 = _depth_to_vis_u8(depth_4k)
+    else:
+        # No dilation: pre-dilation vis == post-dilation vis, reuse directly
+        depth_vis_u8 = np.clip(depth_vis_raw_f32 * 255.0, 0, 255).astype(np.uint8)
+    del depth_vis_raw_f32
+    gc.collect()
+
+    # --- Stage 2: Final 4K forward warp (post-dilation if dilation was applied) ---
+    print(f"[stage 2] 4K splat (max_disp={max_disp}){' [post-dilation]' if is_dilation_on else ''}")
     warped_4k, mask_4k = _run_splat_4k(rgb_4k, depth_4k, max_disp, splat_batch_size)
 
-    # Save outputs
+    # Save standard outputs
     write_video_ffmpeg(paths["warped"], warped_4k, fps)
     write_video_ffmpeg(paths["mask"], np.stack([mask_4k]*3, axis=-1), fps)
-    depth_vis_u8 = np.clip(depth_vis_4k * 255.0, 0, 255).astype(np.uint8)
     write_video_ffmpeg(paths["depthvis"], depth_vis_u8, fps)
     write_meta(paths["stage12_meta"], H=H, W=W, fps=fps, N=N)
+
+    # Free heavy arrays before composing debug grid (which re-reads from disk)
+    del warped_4k, mask_4k, depth_vis_u8, depth_4k, rgb_4k
+    gc.collect()
+
+    # --- Debug grid compose (reads 6 mp4s from disk, downsamples, composes) ---
+    if want_debug:
+        _compose_dilation_debug_grid(paths, fps, k_eff)
 
     print(f"[stage 1-2 DONE] {stem}")
     print(f"  warped:   {paths['warped']}")
     print(f"  mask:     {paths['mask']}")
     print(f"  depthvis: {paths['depthvis']}")
     print(f"  meta:     {paths['stage12_meta']}")
+    if want_debug:
+        print(f"  depthvis (pre):  {paths['depthvis_pre']}")
+        print(f"  warped   (pre):  {paths['warped_pre']}")
+        print(f"  mask     (pre):  {paths['mask_pre']}")
+        print(f"  debug grid:      {paths['dilate_debug_grid']}")
     return 0
 
 
