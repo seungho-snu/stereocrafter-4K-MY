@@ -50,8 +50,16 @@ def _run_depthcrafter(
     process_length: int,
     target_h: int,
     target_w: int,
+    depth_dilate_size: int = 0,
 ):
-    """DepthCrafter at depth_res, then bicubic-upsample depth to 4K."""
+    """DepthCrafter at depth_res, then bicubic-upsample depth to 4K.
+
+    If depth_dilate_size > 0, a grayscale max-filter (cv2.dilate on float32)
+    of that kernel size is applied per-frame AFTER the 4K upsample and
+    min-max normalization, BEFORE visualization. This sharpens foreground
+    silhouettes that bicubic upsampling softened, at the cost of a few-pixel
+    foreground bleed.
+    """
     from dependency.DepthCrafter.depthcrafter.depth_crafter_ppl import DepthCrafterPipeline
     from dependency.DepthCrafter.depthcrafter.unet import (
         DiffusersUNetSpatioTemporalConditionModelDepthCrafter,
@@ -98,6 +106,20 @@ def _run_depthcrafter(
     depth_up = t_up.cpu().numpy()[:, 0]
 
     depth_up = (depth_up - depth_up.min()) / (depth_up.max() - depth_up.min() + 1e-8)
+
+    # Optional: grayscale max-filter (dilation) on the 4K depth map.
+    # Purpose: bicubic upsample creates soft ramps at object silhouettes,
+    # which warp to intermediate positions and cause "smeared" boundary
+    # artifacts. Dilating (max filter) assigns those ramp pixels the
+    # foreground depth value, so they warp cleanly with the foreground.
+    # Typical values for 4K: 5, 7, 9, 11. 0 = off.
+    if depth_dilate_size and depth_dilate_size > 0:
+        k = int(depth_dilate_size) | 1  # force odd
+        kernel = np.ones((k, k), np.uint8)
+        for i in range(depth_up.shape[0]):
+            depth_up[i] = cv2.dilate(depth_up[i], kernel, iterations=1)
+        print(f"[stage1] depth dilated with {k}x{k} kernel (after 4K upsample)")
+
     vis = vis_sequence_depth(depth_up)  # (N, H, W, 3) float32 [0, 1]
 
     del pipe, unet, t, t_up
@@ -178,6 +200,7 @@ def main(
     max_disp: float = 20.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
+    depth_dilate_size: int = 0,
     process_length: int = -1,
     splat_batch_size: int = 4,
     pre_trained_path: str = "./weights/stable-video-diffusion-img2vid-xt-1-1",
@@ -191,6 +214,7 @@ def main(
     suffix = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
+        depth_dilate_size=depth_dilate_size,
     )
     paths = stage_paths(save_dir, stem, suffix)
 
@@ -213,6 +237,7 @@ def main(
     depth_4k, depth_vis_4k, fps_from_dc, n_from_dc = _run_depthcrafter(
         input_video, depthcrafter_path, pre_trained_path,
         depth_res, process_length, H, W,
+        depth_dilate_size=depth_dilate_size,
     )
     # trust DepthCrafter-side n (= actual frames processed)
     if n_from_dc != N:

@@ -142,6 +142,7 @@ def main(
     max_disp: float = 20.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
+    depth_dilate_size: int = 0,
     pre_trained_path: str = "./weights/stable-video-diffusion-img2vid-xt-1-1",
     stereocrafter_path: str = "./weights/StereoCrafter",
     skip_existing: bool = True,
@@ -152,6 +153,7 @@ def main(
     suffix = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
+        depth_dilate_size=depth_dilate_size,
     )
     paths = stage_paths(save_dir, stem, suffix)
 

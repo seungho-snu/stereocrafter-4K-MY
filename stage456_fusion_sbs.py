@@ -70,6 +70,7 @@ def main(
     max_disp: float = 20.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
+    depth_dilate_size: int = 0,
     dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
@@ -81,6 +82,7 @@ def main(
     suffix = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
+        depth_dilate_size=depth_dilate_size,
     )
     paths = stage_paths(save_dir, stem, suffix)
 

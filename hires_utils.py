@@ -24,12 +24,17 @@ def build_param_suffix(
     depth_res: int = 1920,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
+    depth_dilate_size: int = 0,
 ) -> str:
     """
     Encode non-default hires-fusion params into a filename suffix so runs
     with different params don't clobber each other.
 
     Defaults that match the CLI defaults produce an empty suffix (clean names).
+
+    depth_dilate_size: grayscale max-filter kernel applied to the 4K-upsampled
+    depth map in stage 1-2. 0 = disabled (default). Positive values encode as
+    `dd{N}` in the suffix.
     """
     bits = []
     if max_disp != 20.0:
@@ -40,6 +45,8 @@ def build_param_suffix(
         bits.append(f"up{upscale_method[:3]}")
     if tile_num != 2:
         bits.append(f"tn{tile_num}")
+    if depth_dilate_size and depth_dilate_size > 0:
+        bits.append(f"dd{int(depth_dilate_size)}")
     return ("_" + "_".join(bits)) if bits else ""
 
 
