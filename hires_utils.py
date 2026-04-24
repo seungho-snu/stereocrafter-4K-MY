@@ -26,6 +26,9 @@ def build_param_suffix(
     tile_num: int = 2,
     depth_dilate_size: int = 0,
     soft_mask_dilate_size: int = 0,
+    feather_dilate_size: int = 5,
+    blur_ksize: int = 21,
+    blur_sigma: float = 7.0,
 ) -> str:
     """
     Encode non-default hires-fusion params into a filename suffix so runs
@@ -34,15 +37,26 @@ def build_param_suffix(
     Defaults that match the CLI defaults produce an empty suffix (clean names).
 
     depth_dilate_size: grayscale max-filter kernel applied to the 4K-upsampled
-    depth map in stage 1-2. 0 = disabled (default). Positive values encode as
-    `dd{N}` in the suffix.
+    depth map in stage 1-2. 0 = disabled (default). Encoded as `dd{N}`.
 
     soft_mask_dilate_size: grayscale max-filter kernel applied to the float
     soft fusion-weight AFTER Gaussian blur, in stage 4-6. 0 = disabled
-    (default). Positive values encode as `sd{N}` in the suffix. Note that
-    this param only affects Stage 4-6 outputs -- callers should omit it
-    (or pass 0) when computing the suffix for Stage 1-2 / Stage 3 paths,
-    to avoid forcing an unnecessary re-run of upstream stages.
+    (default). Encoded as `sd{N}`.
+
+    feather_dilate_size: square dilation kernel applied to the BINARY mask
+    BEFORE Gaussian blur, in stage 4-6. Default 5. Any other value encoded
+    as `pd{N}` (pre-blur dilate). Value 0 explicitly disables pre-blur
+    dilation and still encodes to `pd0` so it doesn't alias the default.
+
+    blur_ksize / blur_sigma: Gaussian blur parameters applied to the mask
+    in stage 4-6. Defaults 21 / 7.0. Non-default values encoded as
+    `bk{N}` and `bs{val}` respectively. Any change in either produces
+    a separate output file so feather sweeps don't overwrite each other.
+
+    The three feather params (feather_dilate_size, blur_ksize, blur_sigma)
+    and soft_mask_dilate_size all affect ONLY stage 4-6 outputs. Callers
+    that compute the suffix for stage 1-2 / stage 3 paths should pass
+    defaults for these (or call without them).
     """
     bits = []
     if max_disp != 20.0:
@@ -55,6 +69,14 @@ def build_param_suffix(
         bits.append(f"tn{tile_num}")
     if depth_dilate_size and depth_dilate_size > 0:
         bits.append(f"dd{int(depth_dilate_size)}")
+    if feather_dilate_size != 5:
+        bits.append(f"pd{int(feather_dilate_size)}")
+    if blur_ksize != 21:
+        bits.append(f"bk{int(blur_ksize)}")
+    if blur_sigma != 7.0:
+        # Drop trailing .0 for integer-valued sigma to keep names readable
+        bs = int(blur_sigma) if float(blur_sigma) == int(blur_sigma) else blur_sigma
+        bits.append(f"bs{bs}")
     if soft_mask_dilate_size and soft_mask_dilate_size > 0:
         bits.append(f"sd{int(soft_mask_dilate_size)}")
     return ("_" + "_".join(bits)) if bits else ""

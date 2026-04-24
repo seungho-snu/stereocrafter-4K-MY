@@ -231,19 +231,24 @@ def main(
     save_dir = str(save_dir)
     stem = Path(input_video).stem
 
-    # Two suffixes: upstream (stage 1-2 / stage 3 inputs -- sd NOT included)
-    # vs stage 4-6 outputs (sd included). When sd=0 they are identical and
-    # the filenames match the pre-feature behavior.
+    # Two suffixes: upstream (stage 1-2 / stage 3 inputs -- feather params
+    # NOT included, since those stages don't depend on feather tuning)
+    # vs stage 4-6 outputs (all fusion params including feather + sd included).
+    # When all feather params are at defaults and sd=0, both suffixes match
+    # the pre-feature behavior.
     suffix_upstream = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
-        # soft_mask_dilate_size omitted on purpose -> 0 -> no sd in suffix
+        # feather params and soft_mask_dilate_size omitted on purpose
     )
     suffix_456 = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
+        feather_dilate_size=dilate_size,
+        blur_ksize=blur_ksize,
+        blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
     )
     paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
