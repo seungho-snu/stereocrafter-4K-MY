@@ -25,6 +25,7 @@ def build_param_suffix(
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
+    soft_mask_dilate_size: int = 0,
 ) -> str:
     """
     Encode non-default hires-fusion params into a filename suffix so runs
@@ -35,6 +36,13 @@ def build_param_suffix(
     depth_dilate_size: grayscale max-filter kernel applied to the 4K-upsampled
     depth map in stage 1-2. 0 = disabled (default). Positive values encode as
     `dd{N}` in the suffix.
+
+    soft_mask_dilate_size: grayscale max-filter kernel applied to the float
+    soft fusion-weight AFTER Gaussian blur, in stage 4-6. 0 = disabled
+    (default). Positive values encode as `sd{N}` in the suffix. Note that
+    this param only affects Stage 4-6 outputs -- callers should omit it
+    (or pass 0) when computing the suffix for Stage 1-2 / Stage 3 paths,
+    to avoid forcing an unnecessary re-run of upstream stages.
     """
     bits = []
     if max_disp != 20.0:
@@ -47,20 +55,32 @@ def build_param_suffix(
         bits.append(f"tn{tile_num}")
     if depth_dilate_size and depth_dilate_size > 0:
         bits.append(f"dd{int(depth_dilate_size)}")
+    if soft_mask_dilate_size and soft_mask_dilate_size > 0:
+        bits.append(f"sd{int(soft_mask_dilate_size)}")
     return ("_" + "_".join(bits)) if bits else ""
 
 
 # =============================================================================
 # Deterministic paths for all stage outputs
 # =============================================================================
-def stage_paths(save_dir: str, stem: str, suffix: str) -> dict:
+def stage_paths(save_dir: str, stem: str, suffix: str, suffix_456: str | None = None) -> dict:
     """
     Return canonical per-stage output paths for a given video stem.
 
     Each stage reads from these paths and writes to them, so skip_existing
     works by checking file existence, and separate stages can be re-run
     individually.
+
+    `suffix` is applied to Stage 1-2 and Stage 3 paths (i.e. files that
+    Stage 4-6 reads as inputs).
+
+    `suffix_456` (optional) is applied to Stage 4-6 output paths only.
+    If None, it falls back to `suffix`. This split exists so that params
+    which only affect fusion (e.g. soft_mask_dilate_size) can produce
+    separate Stage 4-6 filenames without forcing upstream re-runs.
     """
+    if suffix_456 is None:
+        suffix_456 = suffix
     base = os.path.join(save_dir, stem)
     return {
         # Stage 1-2 outputs (CUDA heavy: DepthCrafter + Forward_Warp)
@@ -84,9 +104,21 @@ def stage_paths(save_dir: str, stem: str, suffix: str) -> dict:
         # to the input video's stem when writing the SBS result.
         "inpaint_sbs": f"{base}_stage3_1920_grid{suffix}_inpainting_results_sbs.mp4",
 
-        # Stage 4-6 outputs (CPU: upsample + fusion + SBS compose)
-        "fused":       f"{base}_stage5_4k_fused_right{suffix}.mp4",
-        "final":       f"{base}_final_sbs_halfwidth{suffix}.mp4",
+        # Stage 4-6 outputs (CPU: upsample + fusion + SBS compose).
+        # These use suffix_456 so that params affecting only fusion (e.g.
+        # soft_mask_dilate_size -> 'sd{N}') produce separate output files
+        # without invalidating Stage 1-2 / Stage 3 results upstream.
+        "fused":       f"{base}_stage5_4k_fused_right{suffix_456}.mp4",
+        "final":       f"{base}_final_sbs_halfwidth{suffix_456}.mp4",
+
+        # Stage 4-6 debug outputs (only written when --debug_fusion is True).
+        # These expose the fusion weight at two stages (before and after the
+        # float-soft dilation) and the fused result for each, so the effect
+        # of soft_mask_dilate_size on boundary blending can be inspected.
+        "soft_weight_pre":   f"{base}_stage5_soft_weight_pre{suffix_456}.mp4",
+        "soft_weight_post":  f"{base}_stage5_soft_weight_post{suffix_456}.mp4",
+        "fused_pre":         f"{base}_stage5_fused_pre{suffix_456}.mp4",
+        "fusion_debug_grid": f"{base}_stage5_fusion_debug_grid{suffix_456}.mp4",
 
         # Debug log from StereoCrafter Stage 2 subprocess
         "stage3_log":  f"{base}_stage3_stderr{suffix}.log",

@@ -25,6 +25,10 @@
 #   --dilate_size N          (feather: default 5)
 #   --blur_ksize N           (feather: default 21)
 #   --blur_sigma N           (feather: default 7.0)
+#   --soft_mask_dilate_size N (fusion-weight max-filter, applied AFTER blur;
+#                              0 = off, try 11/21/41 at 4K)
+#   --debug_fusion BOOL      (if True AND soft_mask_dilate_size>0, save
+#                             pre/post weight + fused videos and 2x2 grid)
 #   --process_length N       (default -1 = all frames)
 #   --only_stage N           (12 = only stage12, 3 = only stage3, 456 = only stage456)
 # =============================================================================
@@ -48,6 +52,8 @@ DEBUG_DILATION=False
 DILATE=5
 BLUR_K=21
 BLUR_S=7.0
+SD=0
+DEBUG_FUSION=False
 PROC_LEN=-1
 ONLY_STAGE=0
 
@@ -67,6 +73,8 @@ while [ $# -gt 0 ]; do
         --dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --soft_mask_dilate_size) SD="$2"; shift 2 ;;
+        --debug_fusion)        DEBUG_FUSION="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --only_stage)          ONLY_STAGE="$2"; shift 2 ;;
         --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
@@ -86,6 +94,8 @@ echo "  upscale_method   = $UPSCALE"
 echo "  depth_dilate     = $DEPTH_DILATE"
 echo "  debug_dilation   = $DEBUG_DILATION"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
+echo "  soft_mask_dilate = $SD"
+echo "  debug_fusion     = $DEBUG_FUSION"
 echo "  process_length   = $PROC_LEN"
 if [ "$ONLY_STAGE" != "0" ]; then
     echo "  only_stage       = $ONLY_STAGE"
@@ -139,7 +149,9 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --depth_dilate_size "$DEPTH_DILATE" \
         --dilate_size      "$DILATE" \
         --blur_ksize       "$BLUR_K" \
-        --blur_sigma       "$BLUR_S"
+        --blur_sigma       "$BLUR_S" \
+        --soft_mask_dilate_size "$SD" \
+        --debug_fusion     "$DEBUG_FUSION"
     echo ""
 fi
 

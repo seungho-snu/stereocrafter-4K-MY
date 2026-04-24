@@ -8,14 +8,24 @@ Inputs:
     --input_video, --save_dir, (suffix determinant params)
     --upscale_method {bicubic, lanczos, bilinear}
     --dilate_size, --blur_ksize, --blur_sigma
+    --soft_mask_dilate_size (post-blur dilation of float fusion weight)
+    --debug_fusion (when True AND soft_mask_dilate_size > 0, saves extra
+        files and composes a 2x2 debug grid comparing pre vs post)
 
 Outputs:
-    <stem>_stage5_4k_fused_right<suffix>.mp4
-    <stem>_final_sbs_halfwidth<suffix>.mp4
+    <stem>_stage5_4k_fused_right<suffix_456>.mp4
+    <stem>_final_sbs_halfwidth<suffix_456>.mp4
+
+    [with --debug_fusion True]
+    <stem>_stage5_soft_weight_pre<suffix_456>.mp4     # fusion weight with sd=0
+    <stem>_stage5_soft_weight_post<suffix_456>.mp4    # fusion weight with sd=N
+    <stem>_stage5_fused_pre<suffix_456>.mp4           # fused using pre weight
+    <stem>_stage5_fusion_debug_grid<suffix_456>.mp4   # 2x2 comparison @ 4K
 """
 
 from __future__ import annotations
 import os
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +36,7 @@ from hires_utils import (
     build_param_suffix, stage_paths, INTERP_MAP,
     read_video, write_video_ffmpeg, read_meta,
 )
-from fusion import fuse_video
+from fusion import fuse_video, feather_mask
 
 
 def _extract_right_from_sbs(sbs: np.ndarray) -> np.ndarray:
@@ -63,6 +73,145 @@ def _compose_halfwidth_sbs(left_4k: np.ndarray, right_4k: np.ndarray) -> np.ndar
     return out
 
 
+# =============================================================================
+# Fusion-weight helpers (separate from fuse_video so we can expose the soft
+# weight as a video without re-running fusion)
+# =============================================================================
+def _build_weight_video(
+    mask_video_binary: np.ndarray,
+    dilate_size: int,
+    blur_ksize: int,
+    blur_sigma: float,
+    soft_mask_dilate_size: int,
+) -> np.ndarray:
+    """
+    Compute the fusion soft-weight video frame-by-frame.
+
+    Parameters
+    ----------
+    mask_video_binary : (N, H, W) uint8   -- 0 or 255, nonzero = hole
+
+    Returns
+    -------
+    (N, H, W) float32 in [0, 1]
+    """
+    N, H, W = mask_video_binary.shape
+    out = np.empty((N, H, W), dtype=np.float32)
+    for t in range(N):
+        out[t] = feather_mask(
+            mask_video_binary[t],
+            dilate_size=dilate_size,
+            blur_ksize=blur_ksize,
+            blur_sigma=blur_sigma,
+            soft_mask_dilate_size=soft_mask_dilate_size,
+        )
+    return out
+
+
+def _weight_to_vis_u8(weight: np.ndarray) -> np.ndarray:
+    """(N, H, W) float32 [0,1] -> (N, H, W, 3) uint8 grayscale video."""
+    u8 = np.clip(weight * 255.0, 0, 255).astype(np.uint8)
+    return np.stack([u8, u8, u8], axis=-1)
+
+
+def _fuse_from_weight(
+    splat: np.ndarray,
+    inpaint: np.ndarray,
+    soft_weight: np.ndarray,
+) -> np.ndarray:
+    """
+    Apply a pre-computed soft weight to blend splat and inpaint.
+
+    Avoids recomputing feather_mask when we already have the weight
+    (saves per-frame dilate+blur+dilate on 4K arrays during debug mode).
+
+    Parameters
+    ----------
+    splat, inpaint : (N, H, W, 3) uint8
+    soft_weight    : (N, H, W) float32 in [0, 1]
+
+    Returns
+    -------
+    (N, H, W, 3) uint8
+    """
+    N = splat.shape[0]
+    out = np.empty_like(splat)
+    for t in range(N):
+        w = soft_weight[t][..., None]  # (H, W, 1)
+        s = splat[t].astype(np.float32)
+        i = inpaint[t].astype(np.float32)
+        fused = w * i + (1.0 - w) * s
+        out[t] = np.clip(fused, 0, 255).astype(np.uint8)
+    return out
+
+
+def _compose_fusion_debug_grid(paths: dict, fps: float, sd_eff: int) -> None:
+    """
+    Read the four pre/post mp4s written during stage 4-6 debug mode and
+    compose a 2x2 debug grid at 4K (each panel 1920x1080):
+
+        row 1 = PRE soft-dilation   | WEIGHT | FUSED
+        row 2 = POST soft-dilation  | WEIGHT | FUSED
+
+    Reading happens one video at a time and each is immediately resized to
+    panel size, so peak memory stays modest even with long 4K inputs.
+    """
+    # Panel size: 4K / (2 cols, 2 rows) = 1920x1080
+    PW = 1920
+    PH = 1080
+    GW = PW * 2  # 3840
+    GH = PH * 2  # 2160
+
+    def _read_and_resize(path):
+        vid, _ = read_video(path)
+        N = vid.shape[0]
+        out = np.empty((N, PH, PW, 3), dtype=np.uint8)
+        for i in range(N):
+            out[i] = cv2.resize(vid[i], (PW, PH), interpolation=cv2.INTER_AREA)
+        del vid
+        gc.collect()
+        return out
+
+    print("[stage 5 debug] composing fusion debug grid (2x2 @ 4K)...")
+    w_pre = _read_and_resize(paths["soft_weight_pre"])
+    w_pst = _read_and_resize(paths["soft_weight_post"])
+    f_pre = _read_and_resize(paths["fused_pre"])
+    f_pst = _read_and_resize(paths["fused"])
+
+    N = w_pre.shape[0]
+    grid = np.zeros((N, GH, GW, 3), dtype=np.uint8)
+    for t in range(N):
+        # row 1: pre
+        grid[t, 0:PH,    0:PW   ] = w_pre[t]
+        grid[t, 0:PH,    PW:GW  ] = f_pre[t]
+        # row 2: post
+        grid[t, PH:GH,   0:PW   ] = w_pst[t]
+        grid[t, PH:GH,   PW:GW  ] = f_pst[t]
+
+    # Text labels burned in so they are readable while scrubbing
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    yellow = (0, 255, 255)
+    white = (255, 255, 255)
+    for t in range(N):
+        # row banners (bottom-left of each row, large)
+        cv2.putText(grid[t], "PRE soft-mask-dilation",
+                    (20, PH - 20), font, 2.0, yellow, 4, cv2.LINE_AA)
+        cv2.putText(grid[t], f"POST soft-mask-dilation (k={sd_eff})",
+                    (20, GH - 20), font, 2.0, yellow, 4, cv2.LINE_AA)
+        # column headers (top-left of each panel)
+        cv2.putText(grid[t], "fusion weight", (20, 55),      font, 1.3, white, 3, cv2.LINE_AA)
+        cv2.putText(grid[t], "fused",         (PW + 20, 55), font, 1.3, white, 3, cv2.LINE_AA)
+
+    write_video_ffmpeg(paths["fusion_debug_grid"], grid, fps)
+    print(f"[stage 5 debug] debug grid saved: {paths['fusion_debug_grid']}")
+
+    del w_pre, w_pst, f_pre, f_pst, grid
+    gc.collect()
+
+
+# =============================================================================
+# Main
+# =============================================================================
 def main(
     input_video: str,
     save_dir: str = "./outputs_hires_fusion",
@@ -74,17 +223,30 @@ def main(
     dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
+    soft_mask_dilate_size: int = 0,
+    debug_fusion: bool = False,
     skip_existing: bool = True,
 ):
     input_video = str(input_video)
     save_dir = str(save_dir)
     stem = Path(input_video).stem
-    suffix = build_param_suffix(
+
+    # Two suffixes: upstream (stage 1-2 / stage 3 inputs -- sd NOT included)
+    # vs stage 4-6 outputs (sd included). When sd=0 they are identical and
+    # the filenames match the pre-feature behavior.
+    suffix_upstream = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
+        # soft_mask_dilate_size omitted on purpose -> 0 -> no sd in suffix
     )
-    paths = stage_paths(save_dir, stem, suffix)
+    suffix_456 = build_param_suffix(
+        max_disp=max_disp, depth_res=depth_res,
+        upscale_method=upscale_method, tile_num=tile_num,
+        depth_dilate_size=depth_dilate_size,
+        soft_mask_dilate_size=soft_mask_dilate_size,
+    )
+    paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
 
     # Check Stage 1-2 and Stage 3 outputs exist
     needed = ["warped", "mask", "stage12_meta", "inpaint_sbs"]
@@ -95,8 +257,19 @@ def main(
             f"{[paths[p] for p in missing]}"
         )
 
-    if skip_existing and os.path.exists(paths["final"]):
-        print(f"[stage 4-6 SKIP] final exists: {paths['final']}")
+    is_sd_on = bool(soft_mask_dilate_size) and int(soft_mask_dilate_size) > 0
+    want_debug = bool(debug_fusion) and is_sd_on
+
+    # skip_existing: when debug is on, require all debug files to be present too
+    required = [paths["final"]]
+    if want_debug:
+        required += [
+            paths["soft_weight_pre"], paths["soft_weight_post"],
+            paths["fused_pre"], paths["fused"],
+            paths["fusion_debug_grid"],
+        ]
+    if skip_existing and all(os.path.exists(p) for p in required):
+        print(f"[stage 4-6 SKIP] all outputs exist for {stem}")
         return 0
 
     meta = read_meta(paths["stage12_meta"])
@@ -113,28 +286,96 @@ def main(
     del inpaint_right_lo
 
     # Stage 5: feather fusion
-    if skip_existing and os.path.exists(paths["fused"]):
-        print(f"[stage 5 SKIP] fused exists: {paths['fused']}")
+    # Skip logic:
+    #   non-debug: skip if paths["fused"] exists
+    #   debug:     skip only if ALL of {fused, fused_pre, soft_weight_pre,
+    #              soft_weight_post} exist
+    stage5_outputs = [paths["fused"]]
+    if want_debug:
+        stage5_outputs += [
+            paths["fused_pre"], paths["soft_weight_pre"], paths["soft_weight_post"],
+        ]
+    stage5_done = skip_existing and all(os.path.exists(p) for p in stage5_outputs)
+
+    if stage5_done:
+        print(f"[stage 5 SKIP] all fusion outputs exist")
         fused_4k, _ = read_video(paths["fused"])
     else:
-        print(f"[stage 5] feather fusion "
-              f"(dilate={dilate_size}, blur={blur_ksize}, sigma={blur_sigma})")
+        if want_debug:
+            print(f"[stage 5] debug fusion: computing both PRE (sd=0) and "
+                  f"POST (sd={soft_mask_dilate_size}) fusion weights + fused")
+        else:
+            print(f"[stage 5] feather fusion "
+                  f"(dilate={dilate_size}, blur={blur_ksize}, sigma={blur_sigma}, "
+                  f"sd={soft_mask_dilate_size})")
+
         warped_4k, _ = read_video(paths["warped"])
         mask_rgb, _ = read_video(paths["mask"])
-        mask_4k = (mask_rgb[..., 0] > 127).astype(np.uint8) * 255
+        mask_binary = (mask_rgb[..., 0] > 127).astype(np.uint8) * 255
         del mask_rgb
 
-        fused_4k = fuse_video(
-            warped_4k, inpaint_right_4k, mask_4k,
-            dilate_size=dilate_size,
-            blur_ksize=blur_ksize,
-            blur_sigma=blur_sigma,
-        )
-        write_video_ffmpeg(paths["fused"], fused_4k, fps)
+        if want_debug:
+            # Compute soft weight WITHOUT soft-mask dilation (baseline)
+            print(f"[stage 5 debug] building pre-dilation fusion weight")
+            weight_pre = _build_weight_video(
+                mask_binary,
+                dilate_size=dilate_size,
+                blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+                soft_mask_dilate_size=0,
+            )
+            write_video_ffmpeg(paths["soft_weight_pre"],
+                               _weight_to_vis_u8(weight_pre), fps)
+
+            # Compute soft weight WITH soft-mask dilation (the "post" weight
+            # that will actually be used for the canonical fused output)
+            print(f"[stage 5 debug] building post-dilation fusion weight "
+                  f"(sd={soft_mask_dilate_size})")
+            weight_post = _build_weight_video(
+                mask_binary,
+                dilate_size=dilate_size,
+                blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+                soft_mask_dilate_size=soft_mask_dilate_size,
+            )
+            write_video_ffmpeg(paths["soft_weight_post"],
+                               _weight_to_vis_u8(weight_post), fps)
+
+            # Fuse with each weight
+            print(f"[stage 5 debug] fusing with pre weight")
+            fused_pre_4k = _fuse_from_weight(warped_4k, inpaint_right_4k, weight_pre)
+            write_video_ffmpeg(paths["fused_pre"], fused_pre_4k, fps)
+            del fused_pre_4k, weight_pre
+
+            print(f"[stage 5 debug] fusing with post weight")
+            fused_4k = _fuse_from_weight(warped_4k, inpaint_right_4k, weight_post)
+            write_video_ffmpeg(paths["fused"], fused_4k, fps)
+            del weight_post
+        else:
+            # Non-debug path: single fusion with the user-specified sd
+            fused_4k = fuse_video(
+                warped_4k, inpaint_right_4k, mask_binary,
+                dilate_size=dilate_size,
+                blur_ksize=blur_ksize,
+                blur_sigma=blur_sigma,
+                soft_mask_dilate_size=soft_mask_dilate_size,
+            )
+            write_video_ffmpeg(paths["fused"], fused_4k, fps)
+
         print(f"[stage 5] fused written: {paths['fused']}")
-        del warped_4k, mask_4k
+        del warped_4k, mask_binary
 
     del inpaint_right_4k
+
+    # Debug grid compose: re-reads the four debug mp4s from disk, downsamples,
+    # composes a 2x2 grid. Kept after stage 5 so we can also skip it
+    # independently if the grid already exists.
+    if want_debug and not (skip_existing and os.path.exists(paths["fusion_debug_grid"])):
+        # Need fused_4k out of the way to free memory before compose
+        fused_keep = fused_4k
+        del fused_4k
+        gc.collect()
+        _compose_fusion_debug_grid(paths, fps, int(soft_mask_dilate_size) | 1)
+        fused_4k = fused_keep
+        del fused_keep
 
     # Stage 6: half-width SBS
     print("[stage 6] half-width SBS compose")
@@ -147,6 +388,11 @@ def main(
     print(f"\n[stage 4-6 DONE] {stem}")
     print(f"  fused right:  {paths['fused']}")
     print(f"  final SBS:    {paths['final']}")
+    if want_debug:
+        print(f"  weight (pre):   {paths['soft_weight_pre']}")
+        print(f"  weight (post):  {paths['soft_weight_post']}")
+        print(f"  fused  (pre):   {paths['fused_pre']}")
+        print(f"  debug grid:     {paths['fusion_debug_grid']}")
     return 0
 
 
