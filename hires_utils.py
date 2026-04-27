@@ -20,6 +20,7 @@ import cv2
 # Filename suffix for non-default parameter encoding
 # =============================================================================
 def build_param_suffix(
+    *,
     max_disp: float = 20.0,
     depth_res: int = 1920,
     upscale_method: str = "bicubic",
@@ -29,56 +30,62 @@ def build_param_suffix(
     mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
+    full: bool = False,
+    include_fusion: bool = True,
 ) -> str:
     """
-    Encode non-default hires-fusion params into a filename suffix so runs
-    with different params don't clobber each other.
+    Encode hires-fusion params into a filename suffix.
 
-    Defaults that match the CLI defaults produce an empty suffix (clean names).
+    When `full=False` (default), only non-default values are emitted, so a
+    plain run produces an empty suffix and clean filenames. This is the
+    backward-compatible behavior and the right choice when you want
+    skip_existing to reuse cached intermediates across many runs.
 
-    depth_dilate_size: grayscale max-filter kernel applied to the 4K-upsampled
-    depth map in stage 1-2. 0 = disabled (default). Encoded as `dd{N}`.
+    When `full=True`, EVERY in-scope param is emitted regardless of whether
+    it equals its default. Use this when you want self-documenting filenames
+    (i.e. you can read the exact parameter set off the filename without
+    consulting any sidecar metadata). Note that turning `full` on changes
+    every output filename, which means skip_existing will not match files
+    produced with `full=False` -- those will be recomputed.
 
-    soft_mask_dilate_size: grayscale max-filter kernel applied to the float
-    soft fusion-weight AFTER Gaussian blur, in stage 4-6. 0 = disabled
-    (default). Encoded as `sd{N}`.
+    `include_fusion` controls scope. When True (default), fusion params
+    (mask_dilate_size / blur_ksize / blur_sigma / soft_mask_dilate_size)
+    are included in the suffix. When False, only upstream params are
+    included -- this is what stage 1-2 / stage 3 callers want, since their
+    outputs do not depend on fusion tuning.
 
-    mask_dilate_size: square dilation kernel applied to the BINARY mask
-    BEFORE Gaussian blur, in stage 4-6. Default 5. Any other value encoded
-    as `pd{N}` (pre-blur dilate). Value 0 explicitly disables pre-blur
-    dilation and still encodes to `pd0` so it doesn't alias the default.
-
-    blur_ksize / blur_sigma: Gaussian blur parameters applied to the mask
-    in stage 4-6. Defaults 21 / 7.0. Non-default values encoded as
-    `bk{N}` and `bs{val}` respectively. Any change in either produces
-    a separate output file so feather sweeps don't overwrite each other.
-
-    The three feather params (mask_dilate_size, blur_ksize, blur_sigma)
-    and soft_mask_dilate_size all affect ONLY stage 4-6 outputs. Callers
-    that compute the suffix for stage 1-2 / stage 3 paths should pass
-    defaults for these (or call without them).
+    Suffix codes:
+        md{N}  --max_disp
+        dr{N}  --depth_res
+        up{xxx} --upscale_method (3-letter)
+        tn{N}  --tile_num
+        dd{N}  --depth_dilate_size           (4K depth dilation)
+        pd{N}  --mask_dilate_size            (pre-blur dilate)
+        bk{N}  --blur_ksize
+        bs{σ}  --blur_sigma
+        sd{N}  --soft_mask_dilate_size       (post-blur, soft-mask dilate)
     """
     bits = []
-    if max_disp != 20.0:
+    if full or max_disp != 20.0:
         bits.append(f"md{int(max_disp)}" if max_disp == int(max_disp) else f"md{max_disp}")
-    if depth_res != 1920:
+    if full or depth_res != 1920:
         bits.append(f"dr{depth_res}")
-    if upscale_method != "bicubic":
+    if full or upscale_method != "bicubic":
         bits.append(f"up{upscale_method[:3]}")
-    if tile_num != 2:
+    if full or tile_num != 2:
         bits.append(f"tn{tile_num}")
-    if depth_dilate_size and depth_dilate_size > 0:
+    if full or (depth_dilate_size and depth_dilate_size > 0):
         bits.append(f"dd{int(depth_dilate_size)}")
-    if mask_dilate_size != 5:
-        bits.append(f"pd{int(mask_dilate_size)}")
-    if blur_ksize != 21:
-        bits.append(f"bk{int(blur_ksize)}")
-    if blur_sigma != 7.0:
-        # Drop trailing .0 for integer-valued sigma to keep names readable
-        bs = int(blur_sigma) if float(blur_sigma) == int(blur_sigma) else blur_sigma
-        bits.append(f"bs{bs}")
-    if soft_mask_dilate_size and soft_mask_dilate_size > 0:
-        bits.append(f"sd{int(soft_mask_dilate_size)}")
+    if include_fusion:
+        if full or mask_dilate_size != 5:
+            bits.append(f"pd{int(mask_dilate_size)}")
+        if full or blur_ksize != 21:
+            bits.append(f"bk{int(blur_ksize)}")
+        if full or blur_sigma != 7.0:
+            bs = int(blur_sigma) if float(blur_sigma) == int(blur_sigma) else blur_sigma
+            bits.append(f"bs{bs}")
+        if full or (soft_mask_dilate_size and soft_mask_dilate_size > 0):
+            bits.append(f"sd{int(soft_mask_dilate_size)}")
     return ("_" + "_".join(bits)) if bits else ""
 
 

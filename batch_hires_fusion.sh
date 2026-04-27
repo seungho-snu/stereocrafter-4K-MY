@@ -59,6 +59,7 @@ UPSCALE="bicubic"
 DILATE=5
 BLUR_K=21
 BLUR_S=7.0
+FULL_NAMES=False
 PROC_LEN=-1
 PER_VIDEO="true"
 STOP_ON_ERR="false"
@@ -77,6 +78,7 @@ while [ $# -gt 0 ]; do
         --mask_dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --per_video)           PER_VIDEO="$2"; shift 2 ;;
         --stop_on_error)       STOP_ON_ERR="$2"; shift 2 ;;
@@ -133,6 +135,7 @@ run_one_stage () {
         --mask_dilate_size         "$DILATE" \
         --blur_ksize          "$BLUR_K" \
         --blur_sigma          "$BLUR_S" \
+        --full_param_names    "$FULL_NAMES" \
         --process_length      "$PROC_LEN" \
         --pre_trained_path    "$PRE_TRAINED" \
         --depthcrafter_path   "$DEPTHCRAFTER" \
@@ -172,6 +175,7 @@ if [ "$PER_VIDEO" = "true" ]; then
             --mask_dilate_size         "$DILATE" \
             --blur_ksize          "$BLUR_K" \
             --blur_sigma          "$BLUR_S" \
+            --full_param_names    "$FULL_NAMES" \
             --process_length      "$PROC_LEN" \
             --pre_trained_path    "$PRE_TRAINED" \
             --depthcrafter_path   "$DEPTHCRAFTER" \

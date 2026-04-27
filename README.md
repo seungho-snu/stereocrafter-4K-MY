@@ -454,8 +454,17 @@ Step 3 는 ramp 의 모양 (기울기, 부드러움) 은 그대로 두고 **"100
 |------|---------|---------|
 | `--only_stage N` | `0` | Run only one stage (`12` / `3` / `456`). Default `0` = all. Useful for sweeping fusion params after Stage 1-2/3 are cached. |
 | `--save_dir DIR` | `./outputs_hires_fusion` | Output directory |
+| `--full_param_names BOOL` | `False` | When `True`, encode every parameter (including those at default) into the output filenames so each file is self-documenting. When `False` (default), only non-default params appear in the suffix. Flipping this changes every filename, so cached intermediates from a previous run will not be reused. |
 
-Non-default values are encoded in filenames (`_md30_dr1280_uplan_dd7_pd11_bs14_sd21`) so parameter sweeps don't clobber each other. **Stage 4-6 outputs use a separate (longer) suffix that includes fusion params**, while Stage 1-2 / Stage 3 paths exclude them — this means sweeping `--mask_dilate_size`, `--blur_*`, or `--soft_mask_dilate_size` does not invalidate cached upstream stages.
+By default only non-default values are encoded in filenames (`_md30_dr1280_uplan_dd7_pd11_bs14_sd21`) so parameter sweeps don't clobber each other. **Stage 4-6 outputs use a separate (longer) suffix that includes fusion params**, while Stage 1-2 / Stage 3 paths exclude them — this means sweeping `--mask_dilate_size`, `--blur_*`, or `--soft_mask_dilate_size` does not invalidate cached upstream stages.
+
+With `--full_param_names True`, the same defaults-only run produces filenames like:
+
+```
+camel_final_sbs_halfwidth_md20_dr1920_upbic_tn2_dd0_pd5_bk21_bs7_sd0.mp4
+```
+
+Read that as: `max_disp=20, depth_res=1920, upscale=bicubic, tile_num=2, depth_dilate=0, mask_dilate=5, blur_ksize=21, blur_sigma=7, soft_mask_dilate=0`. Useful for archiving final outputs where you want the parameter set visible without keeping a separate log.
 
 ### Suffix codes
 

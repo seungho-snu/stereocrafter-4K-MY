@@ -225,6 +225,7 @@ def main(
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
     debug_fusion: bool = False,
+    full_param_names: bool = False,
     skip_existing: bool = True,
 ):
     input_video = str(input_video)
@@ -240,7 +241,7 @@ def main(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
-        # feather params and soft_mask_dilate_size omitted on purpose
+        full=full_param_names, include_fusion=False,
     )
     suffix_456 = build_param_suffix(
         max_disp=max_disp, depth_res=depth_res,
@@ -250,6 +251,7 @@ def main(
         blur_ksize=blur_ksize,
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
+        full=full_param_names, include_fusion=True,
     )
     paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
 

@@ -286,6 +286,7 @@ def main(
     tile_num: int = 2,
     depth_dilate_size: int = 0,
     debug_dilation: bool = False,
+    full_param_names: bool = False,
     process_length: int = -1,
     splat_batch_size: int = 4,
     pre_trained_path: str = "./weights/stable-video-diffusion-img2vid-xt-1-1",
@@ -300,6 +301,7 @@ def main(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
+        full=full_param_names, include_fusion=False,
     )
     paths = stage_paths(save_dir, stem, suffix)
 

@@ -29,6 +29,11 @@
 #                              0 = off, try 11/21/41 at 4K)
 #   --debug_fusion BOOL      (if True AND soft_mask_dilate_size>0, save
 #                             pre/post weight + fused videos and 2x2 grid)
+#   --full_param_names BOOL  (if True, encode ALL params (incl. defaults)
+#                             into output filenames so they self-document.
+#                             Default False = clean names; cached files
+#                             from a previous run will NOT be reused if
+#                             you flip this flag.)
 #   --process_length N       (default -1 = all frames)
 #   --only_stage N           (12 = only stage12, 3 = only stage3, 456 = only stage456)
 # =============================================================================
@@ -54,6 +59,7 @@ BLUR_K=21
 BLUR_S=7.0
 SD=0
 DEBUG_FUSION=False
+FULL_NAMES=False
 PROC_LEN=-1
 ONLY_STAGE=0
 
@@ -75,6 +81,7 @@ while [ $# -gt 0 ]; do
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
         --soft_mask_dilate_size) SD="$2"; shift 2 ;;
         --debug_fusion)        DEBUG_FUSION="$2"; shift 2 ;;
+        --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --only_stage)          ONLY_STAGE="$2"; shift 2 ;;
         --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
@@ -96,6 +103,7 @@ echo "  debug_dilation   = $DEBUG_DILATION"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  soft_mask_dilate = $SD"
 echo "  debug_fusion     = $DEBUG_FUSION"
+echo "  full_param_names = $FULL_NAMES"
 echo "  process_length   = $PROC_LEN"
 if [ "$ONLY_STAGE" != "0" ]; then
     echo "  only_stage       = $ONLY_STAGE"
@@ -114,6 +122,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
         --tile_num           "$TILE_NUM" \
         --depth_dilate_size  "$DEPTH_DILATE" \
         --debug_dilation     "$DEBUG_DILATION" \
+        --full_param_names   "$FULL_NAMES" \
         --process_length     "$PROC_LEN" \
         --pre_trained_path   "$PRE_TRAINED" \
         --depthcrafter_path  "$DEPTHCRAFTER"
@@ -131,6 +140,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "3" ]; then
         --upscale_method      "$UPSCALE" \
         --tile_num            "$TILE_NUM" \
         --depth_dilate_size   "$DEPTH_DILATE" \
+        --full_param_names    "$FULL_NAMES" \
         --pre_trained_path    "$PRE_TRAINED" \
         --stereocrafter_path  "$STEREOCRAFTER"
     echo ""
@@ -151,7 +161,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --blur_ksize       "$BLUR_K" \
         --blur_sigma       "$BLUR_S" \
         --soft_mask_dilate_size "$SD" \
-        --debug_fusion     "$DEBUG_FUSION"
+        --debug_fusion     "$DEBUG_FUSION" \
+        --full_param_names "$FULL_NAMES"
     echo ""
 fi
 
