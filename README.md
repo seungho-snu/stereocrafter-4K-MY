@@ -334,6 +334,91 @@ binary  →  dilate(mask_dilate_size)  →  blur(blur_ksize, blur_sigma)  →  d
 
 Order matters: `dilate(binary) → blur` and `blur → dilate(binary)` produce different results when holes are thin (smaller than the blur kernel). The current ordering preserves thin-hole plateau.
 
+#### Pre-blur dilate vs post-blur dilate — what's the difference? (한국어 설명)
+
+`mask_dilate_size` (Step 1) 와 `soft_mask_dilate_size` (Step 3) 는 둘 다 이름에 "dilate" 가 들어가지만 실제로는 입력 타입이 다르기 때문에 작동 결과가 완전히 다릅니다.
+
+`feather_mask` 의 정확한 흐름은 다음과 같습니다:
+
+```
+binary mask
+    │ (값: 0 또는 255, uint8)
+    ▼
+[STEP 1] cv2.dilate(binary, kernel=5×5)         ← --mask_dilate_size
+    │ (값: 여전히 0 또는 255, uint8)
+    │  → "hole 영역을 미리 살짝 키움"
+    ▼
+[STEP 2] GaussianBlur(σ=7)
+    │ (값: 0.0 ~ 1.0 사이 연속값, float32)         ← ★ 여기서 처음으로 soft (연속) 값 등장
+    │  → "경계에 ramp 생성, sharp step → soft transition"
+    ▼
+[STEP 3] cv2.dilate(float mask, kernel=N×N)     ← --soft_mask_dilate_size
+    │ (값: 0.0 ~ 1.0, float32, ramp 모양은 그대로)
+    │  → "이미 soft한 ramp 전체를 바깥쪽으로 한 번 더 밀어냄"
+    ▼
+soft fusion weight (최종 결과)
+```
+
+즉 **Step 3 의 출력 결과를 곧 "soft fusion weight" 라고 부릅니다.** 별개의 두 단계가 아니라 **한 단계의 결과에 이름을 붙인 것**입니다.
+
+##### 두 dilate 의 차이
+
+|  | **Step 1**: pre-blur dilate | **Step 3**: post-blur dilate |
+|---|---|---|
+| 옵션명 | `--mask_dilate_size` | `--soft_mask_dilate_size` |
+| Default | `5` (항상 켜짐) | `0` (default 꺼짐) |
+| 입력 | uint8 binary (값: 0 / 255) | float32 soft (값: [0, 1] 연속) |
+| `cv2.dilate` 의 동작 | 0 과 255 만 있는 영역에서 max → **여전히 0 / 255** | 연속값에서 max → **연속값 그대로 유지** |
+| 효과 | hole (1 영역) 을 sharp 하게 확장. 모양만 키움 | 이미 만들어진 ramp 전체를 바깥쪽으로 평행 이동 |
+| Ramp 폭 | (영향 없음, blur 가 결정) | **그대로 유지** (slope 보존) |
+| Plateau (값 = 1.0 인 영역) | blur 후에도 plateau 가 살아남도록 미리 키움 | plateau 를 추가로 외곽으로 확장 |
+
+비유하자면:
+- Step 1 = "빵 반죽을 굽기 전에 미리 크게 만든다"
+- Step 3 = "이미 구운 빵을 통째로 옆자리로 옮긴다"
+
+둘 다 "크게 만든다" 라고 부를 수 있지만 실제 동작은 완전히 다릅니다.
+
+##### 그림으로
+
+값이 가로축 위치에 따라 어떻게 변하는지 한 줄로 보면:
+
+```
+binary mask:
+    배경 0 0 0 0 0 0 [hole] 0 0 0 0 0 0 0 0
+                    ┌──┐
+                    │  │
+    ────────────────┘  └─────────────────  (sharp step)
+
+
+Step 1 후 (mask_dilate_size=5):
+                  ┌──────┐
+                  │      │
+    ──────────────┘      └──────────────  (옆으로 더 넓어짐, 여전히 sharp)
+
+
+Step 2 후 (blur σ=7):
+                ╱─────╲
+              ╱         ╲
+    ────────╱             ╲────────────  (양쪽에 ramp 생김, plateau 약간 좁아짐)
+
+
+Step 3 후 (soft_mask_dilate_size=11):
+              ╱─────────╲
+            ╱             ╲
+    ──────╱                 ╲──────────  (ramp slope 동일, plateau 가 더 넓어짐)
+```
+
+Step 3 는 ramp 의 모양 (기울기, 부드러움) 은 그대로 두고 **"100% inpaint" 영역을 바깥쪽으로 더 확장**하는 역할입니다.
+
+##### 언제 Step 3 가 필요한가
+
+기본은 `--soft_mask_dilate_size 0` (꺼짐) 입니다. 다음과 같은 경우에 켭니다:
+
+1. **얇은 hole 에서 plateau 가 안 살아남을 때**: blur 가 너무 강하면 작은 hole 에서 weight 가 0.7 정도까지밖에 안 올라가 splat 색이 30% 섞여 들어옴. Step 1 만으로 부족하면 Step 3 로 한 번 더 보강.
+2. **경계에서 splat detail 을 일부러 버리고 싶을 때**: 4K splat 이 sharp 하지만 1920 에서 올라온 inpaint 와 만나는 boundary 에 misalignment 가 있을 때, Step 3 를 키우면 boundary 근처 픽셀이 더 inpaint 색을 따라가서 misalignment artifact 가 가려짐.
+3. **Step 1 과의 차이**: Step 1 은 binary 단계에서 키우므로 ramp 자체가 더 가파르게 만들어집니다 (plateau 가 넓어진 만큼 ramp 가 끝쪽으로 밀림). Step 3 는 ramp slope 를 보존하면서 plateau 만 늘립니다. **부드러운 transition 을 유지하면서 inpaint 영역만 확장**하고 싶으면 Step 3 가 적합.
+
 ### Options
 
 #### Stage 1-2
