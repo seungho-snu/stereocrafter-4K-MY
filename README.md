@@ -233,6 +233,7 @@ Hi-res Fusion solves this by running geometry and diffusion at **different resol
 
 ```
 4K input  →  DepthCrafter @ depth_res (1920 default)  →  depth upsampled to 4K
+            │                                            (optional: --depth_dilate_size)
             │
             ├──  4K forward warp        →  4K right view (sharp, has holes)
             │                                 + 4K occlusion mask
@@ -242,7 +243,11 @@ Hi-res Fusion solves this by running geometry and diffusion at **different resol
             │                                 →  bicubic upsample to 4K
             │
             └──  alpha-feather fusion:
-                 soft = dilate+blur(mask)
+                 binary mask
+                   → cv2.dilate (--mask_dilate_size, default 5)        # pre-blur
+                   → GaussianBlur (--blur_ksize 21, --blur_sigma 7)    # ramp
+                   → cv2.dilate float (--soft_mask_dilate_size, default 0)  # post-blur
+                   → soft fusion weight
                  fused = soft * inpaint_4k + (1 - soft) * warped_4k
                                  ↓
                  half-width SBS 3840×2160 (each eye downsampled horizontally to 1920)
@@ -268,7 +273,7 @@ The pipeline is split into three independent Python scripts, each invoked as its
 
 | Script | Work | GPU? |
 |---|---|---|
-| `stage12_depth_splat.py` | DepthCrafter @ depth_res → bicubic up to 4K → 4K forward warp | Yes (~20-30 GB) |
+| `stage12_depth_splat.py` | DepthCrafter @ depth_res → bicubic up to 4K → optional depth dilation → 4K forward warp | Yes (~20-30 GB) |
 | `stage3_grid_inpaint.py` | Compose 2×2 grid at 1920 → call StereoCrafter `inpainting_inference.py` as subprocess | Yes (~30 GB for child) |
 | `stage456_fusion_sbs.py` | Upsample inpaint 1920→4K → alpha-feather fuse → half-width SBS | No (pure numpy/cv2) |
 
@@ -277,37 +282,134 @@ Each script writes standardized intermediate files so you can re-run any single 
 ```bash
 # Re-run just stage 456 with different feather params after stage 3 succeeded
 bash run_hires_fusion.sh video.mp4 --only_stage 456 \
-    --dilate_size 7 --blur_sigma 10
+    --mask_dilate_size 7 --blur_sigma 10
 ```
 
 ### Intermediate files
 
 Each stage writes an mp4 so you can re-run only what failed:
-- `<stem>_stage2_4k_warped.mp4` — 4K splat, holes present, detail preserved
-- `<stem>_stage2_4k_mask.mp4` — 4K occlusion mask
-- `<stem>_stage2_depthvis.mp4` — 4K depth visualization (needed by Stage 3 grid)
-- `<stem>_stage2_meta.txt` — H/W/fps/N recorded for downstream stages
-- `<stem>_stage3_1920_grid.mp4` — downsampled 2×2 grid input to Stage 2
-- `<stem>_stage3_1920_grid_inpainting_results_sbs.mp4` — Stage 2 output (1920)
-- `<stem>_stage3_stderr.log` — full stderr from the StereoCrafter subprocess
-- `<stem>_stage5_4k_fused_right.mp4` — 4K fused right eye (sharp + hole-free)
-- `<stem>_final_sbs_halfwidth.mp4` — **final output**
+
+| File | Content |
+|---|---|
+| `<stem>_stage2_4k_warped.mp4` | 4K splat, holes present, detail preserved |
+| `<stem>_stage2_4k_mask.mp4` | 4K occlusion mask (post-dilation if `--depth_dilate_size > 0`) |
+| `<stem>_stage2_depthvis.mp4` | 4K depth visualization (needed by Stage 3 grid) |
+| `<stem>_stage2_meta.txt` | H/W/fps/N recorded for downstream stages |
+| `<stem>_stage3_1920_grid.mp4` | downsampled 2×2 grid input to Stage 2 |
+| `<stem>_stage3_1920_grid_inpainting_results_sbs.mp4` | Stage 2 output (1920) |
+| `<stem>_stage3_stderr.log` | full stderr from the StereoCrafter subprocess |
+| `<stem>_stage5_4k_fused_right.mp4` | 4K fused right eye (sharp + hole-free) |
+| `<stem>_final_sbs_halfwidth.mp4` | **final output** |
+
+Debug-only files (only when `--debug_dilation True` or `--debug_fusion True`):
+
+| File | Content |
+|---|---|
+| `<stem>_stage2_depthvis_predilate*.mp4` | 4K depth vis BEFORE dilation |
+| `<stem>_stage2_4k_warped_predilate*.mp4` | 4K splat using pre-dilation depth |
+| `<stem>_stage2_4k_mask_predilate*.mp4` | 4K occlusion mask using pre-dilation depth |
+| `<stem>_stage2_dilate_debug_grid*.mp4` | 2×3 grid: pre/post dilation × {depth_vis, mask, warped} |
+| `<stem>_stage5_soft_weight_pre*.mp4` | Fusion weight WITHOUT post-blur dilation (grayscale) |
+| `<stem>_stage5_soft_weight_post*.mp4` | Fusion weight WITH post-blur dilation (the one actually used) |
+| `<stem>_stage5_fused_pre*.mp4` | Fused output using pre-soft-dilation weight |
+| `<stem>_stage5_fusion_debug_grid*.mp4` | 2×2 grid: pre/post soft-mask-dilation × {weight, fused} |
+
+### The 4 dilation knobs
+
+There are 4 places where dilation can happen, each with a different role. Knowing which one to tune for which artifact is critical:
+
+| Knob | Where | Default | Operates on | What it does |
+|---|---|---|---|---|
+| `--depth_dilate_size N` | Stage 1-2, after 4K bicubic upsample | `0` (off) | float32 depth (4K) | Sharpens object silhouettes that bicubic upsampling softened. Promotes ramp pixels to full foreground depth so the silhouette warps cleanly. Use when you see "smeared" boundary pixels in the warped output. |
+| `--mask_dilate_size N` | Stage 4-6, **pre-blur** | `5` | uint8 binary mask | Expands the hole **before** Gaussian blur, so thin holes (a few pixels wide) survive blurring with their plateau intact. Without this, narrow disocclusion holes get a soft-weight max around 0.3 instead of 1.0, leaving residual splat color in the hole. |
+| `--blur_ksize N` / `--blur_sigma σ` | Stage 4-6, blur | `21` / `7.0` | float32 mask | Turn binary into continuous soft weight. **`σ` controls the actual ramp width** (~`4σ` pixels). Larger σ = more diffuse blend, smoother seam, but more inpaint bleed into surrounding splat. |
+| `--soft_mask_dilate_size N` | Stage 4-6, **post-blur** | `0` (off) | float32 soft mask | Translates the entire blur ramp outward (max-filter on the float weight), expanding the "100% inpaint" plateau by `ceil(N/2)` pixels while preserving the ramp slope. Use when blur alone makes the soft weight peak < 1.0 around small holes, or when you want more inpaint coverage at boundaries without widening the ramp itself. |
+
+The pipeline order inside `feather_mask`:
+
+```
+binary  →  dilate(mask_dilate_size)  →  blur(blur_ksize, blur_sigma)  →  dilate(soft_mask_dilate_size)  →  clip
+            ^pre-blur, binary uint8     ^introduces continuous values    ^post-blur, float32 max filter
+```
+
+Order matters: `dilate(binary) → blur` and `blur → dilate(binary)` produce different results when holes are thin (smaller than the blur kernel). The current ordering preserves thin-hole plateau.
 
 ### Options
 
+#### Stage 1-2
+
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--depth_res N` | 1920 | DepthCrafter long-side. 1280/1024 for more headroom. |
-| `--max_disp N` | 20.0 | Horizontal disparity scale |
-| `--tile_num N` | 2 | StereoCrafter Stage 2 tile count (2 is validated) |
-| `--upscale_method` | `bicubic` | 1920 → 4K upsample. `lanczos` alternative. |
-| `--dilate_size N` | 5 | Feather: mask dilation kernel |
-| `--blur_ksize N` | 21 | Feather: Gaussian kernel (must be odd) |
-| `--blur_sigma N` | 7.0 | Feather: Gaussian sigma |
-| `--process_length N` | -1 | Limit frame count for quick tests |
-| `--only_stage N` | 0 | Run only one stage (`12` / `3` / `456`). Default `0` = all |
+| `--depth_res N` | `1920` | DepthCrafter long-side. `1280` / `1024` for more memory headroom. |
+| `--max_disp N` | `20.0` | Horizontal disparity scale (in 4K pixels) |
+| `--upscale_method` | `bicubic` | 1920 → 4K upsample. `lanczos` is the main alternative. |
+| `--depth_dilate_size N` | `0` | Grayscale max-filter kernel applied to the 4K-upsampled depth. `0` = off. Try `5` / `7` / `11`. Even values are forced to the next odd number. |
+| `--debug_dilation BOOL` | `False` | When `True` AND `depth_dilate_size > 0`, save pre-dilation versions of depth_vis/warped/mask plus a 2×3 comparison grid mp4. Doubles the Stage 1-2 GPU time. |
+| `--process_length N` | `-1` | Limit frame count for quick tests |
 
-Non-default values are encoded in filenames (`_md30_dr1280_uplan`) so parameter sweeps don't clobber each other.
+#### Stage 3
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--tile_num N` | `2` | StereoCrafter Stage 2 tile count (`2` is validated end-to-end) |
+
+#### Stage 4-6 (fusion)
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--mask_dilate_size N` | `5` | Pre-blur dilation of the binary mask (uint8). `0` disables. Suffix encodes `pd{N}` for non-default values (including `pd0`). |
+| `--blur_ksize N` | `21` | Gaussian blur kernel size. Must be odd; even values are forced odd. `0` disables blur entirely. |
+| `--blur_sigma σ` | `7.0` | Gaussian blur σ. Effective ramp width ≈ `4σ` pixels. Suffix encodes `bs{σ}` for non-default values. |
+| `--soft_mask_dilate_size N` | `0` | Post-blur dilation of the float soft mask. `0` = off. Try `11` / `21` / `41` at 4K. Suffix encodes `sd{N}`. |
+| `--debug_fusion BOOL` | `False` | When `True` AND `soft_mask_dilate_size > 0`, save fusion weight (pre/post) and fused (pre/post) plus a 2×2 comparison grid mp4. Pure CPU, ~30 s overhead per 100 frames. |
+
+#### Pipeline-wide
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--only_stage N` | `0` | Run only one stage (`12` / `3` / `456`). Default `0` = all. Useful for sweeping fusion params after Stage 1-2/3 are cached. |
+| `--save_dir DIR` | `./outputs_hires_fusion` | Output directory |
+
+Non-default values are encoded in filenames (`_md30_dr1280_uplan_dd7_pd11_bs14_sd21`) so parameter sweeps don't clobber each other. **Stage 4-6 outputs use a separate (longer) suffix that includes fusion params**, while Stage 1-2 / Stage 3 paths exclude them — this means sweeping `--mask_dilate_size`, `--blur_*`, or `--soft_mask_dilate_size` does not invalidate cached upstream stages.
+
+### Suffix codes
+
+| Code | Param | Notes |
+|---|---|---|
+| `md{N}` | `--max_disp` | Stage 1-2 |
+| `dr{N}` | `--depth_res` | Stage 1-2 |
+| `up{lan,bic,bil}` | `--upscale_method` | Stage 4-6 input |
+| `tn{N}` | `--tile_num` | Stage 3 |
+| `dd{N}` | `--depth_dilate_size` | Stage 1-2 (4K depth dilation) |
+| `pd{N}` | `--mask_dilate_size` | Stage 4-6 (**p**re-blur **d**ilate, includes `pd0`) |
+| `bk{N}` | `--blur_ksize` | Stage 4-6 |
+| `bs{σ}` | `--blur_sigma` | Stage 4-6 |
+| `sd{N}` | `--soft_mask_dilate_size` | Stage 4-6 (**s**oft-mask **d**ilate) |
+
+### Debug grids
+
+Two debug grids are available, each gated by its own flag plus a non-zero corresponding kernel size:
+
+```bash
+# Stage 1-2 depth-dilation grid (2×3 @ 4K)
+bash run_hires_fusion.sh video.mp4 --depth_dilate_size 7 --debug_dilation True
+# → <stem>_stage2_dilate_debug_grid_dd7.mp4
+#   row 1: PRE-DILATION  | depth_vis | mask | warped
+#   row 2: POST-DILATION | depth_vis | mask | warped
+
+# Stage 4-6 fusion-weight grid (2×2 @ 4K)
+bash run_hires_fusion.sh video.mp4 --soft_mask_dilate_size 21 --debug_fusion True
+# → <stem>_stage5_fusion_debug_grid_sd21.mp4
+#   row 1: WEIGHT (PRE soft-mask-dilation)  | FUSED (PRE)
+#   row 2: WEIGHT (POST soft-mask-dilation) | FUSED (POST)
+
+# Both at once (Stage 1-2 doubles in GPU time, Stage 4-6 adds ~30 s/100 frames)
+bash run_hires_fusion.sh video.mp4 \
+    --depth_dilate_size 7 --debug_dilation True \
+    --soft_mask_dilate_size 21 --debug_fusion True
+```
+
+In the fusion-weight grid, the left column shows the soft fusion weight as grayscale: white (1.0) = "use 100% inpaint here", black (0.0) = "use 100% splat here", gray = blend ramp. The right column is the corresponding fused RGB output. The bottom row uses the actual weight your run will use; the top row is the same weight without the post-blur dilation step, for direct A/B comparison.
 
 ### Batch options (`batch_hires_fusion.sh` only)
 
@@ -316,10 +418,7 @@ Non-default values are encoded in filenames (`_md30_dr1280_uplan`) so parameter 
 | `--per_video BOOL` | `true` | `true` = process each video fully (stage 1-2 → 3 → 4-6) before moving to the next. `false` = stage-grouped (all videos through stage 1-2, then all through stage 3, then all through stage 4-6). |
 | `--stop_on_error BOOL` | `false` | If `true`, abort the whole batch on the first failure. |
 
-Per-video is the default because you get a finished SBS output for each
-video as soon as that video completes, which makes long batches easier
-to monitor and lets you spot-check quality early. Stage-grouped can be
-useful when you want predictable GPU peak usage across a large batch.
+Per-video is the default because you get a finished SBS output for each video as soon as that video completes, which makes long batches easier to monitor and lets you spot-check quality early. Stage-grouped can be useful when you want predictable GPU peak usage across a large batch.
 
 ### Why does this help?
 
@@ -331,7 +430,7 @@ useful when you want predictable GPU peak usage across a large batch.
 ### Known caveats
 
 - DepthCrafter has practical memory limits — `depth_res=1920` is already aggressive. If you see OOM, drop to `1280` or `1024`.
-- The baseline fusion is alpha feathering; the seam may still be visible in extreme cases (large disparities + high-frequency texture at hole boundary). Frequency-aware fusion is planned as a follow-up.
+- The baseline fusion is alpha feathering; the seam may still be visible in extreme cases (large disparities + high-frequency texture at hole boundary). The 4 dilation knobs above mitigate but do not eliminate this. Frequency-aware fusion is planned as a follow-up.
 - Ensure the input's native resolution is actually close to 4K. Feeding a 1080p-upscaled "fake 4K" source just means more compute for no detail gain.
 
 

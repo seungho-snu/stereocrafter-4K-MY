@@ -74,7 +74,7 @@ while [ $# -gt 0 ]; do
         --max_disp)            MAX_DISP="$2"; shift 2 ;;
         --tile_num)            TILE_NUM="$2"; shift 2 ;;
         --upscale_method)      UPSCALE="$2"; shift 2 ;;
-        --dilate_size)         DILATE="$2"; shift 2 ;;
+        --mask_dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
@@ -130,7 +130,7 @@ run_one_stage () {
         --max_disp            "$MAX_DISP" \
         --tile_num            "$TILE_NUM" \
         --upscale_method      "$UPSCALE" \
-        --dilate_size         "$DILATE" \
+        --mask_dilate_size         "$DILATE" \
         --blur_ksize          "$BLUR_K" \
         --blur_sigma          "$BLUR_S" \
         --process_length      "$PROC_LEN" \
@@ -169,7 +169,7 @@ if [ "$PER_VIDEO" = "true" ]; then
             --max_disp            "$MAX_DISP" \
             --tile_num            "$TILE_NUM" \
             --upscale_method      "$UPSCALE" \
-            --dilate_size         "$DILATE" \
+            --mask_dilate_size         "$DILATE" \
             --blur_ksize          "$BLUR_K" \
             --blur_sigma          "$BLUR_S" \
             --process_length      "$PROC_LEN" \

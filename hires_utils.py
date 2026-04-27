@@ -26,7 +26,7 @@ def build_param_suffix(
     tile_num: int = 2,
     depth_dilate_size: int = 0,
     soft_mask_dilate_size: int = 0,
-    feather_dilate_size: int = 5,
+    mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
 ) -> str:
@@ -43,7 +43,7 @@ def build_param_suffix(
     soft fusion-weight AFTER Gaussian blur, in stage 4-6. 0 = disabled
     (default). Encoded as `sd{N}`.
 
-    feather_dilate_size: square dilation kernel applied to the BINARY mask
+    mask_dilate_size: square dilation kernel applied to the BINARY mask
     BEFORE Gaussian blur, in stage 4-6. Default 5. Any other value encoded
     as `pd{N}` (pre-blur dilate). Value 0 explicitly disables pre-blur
     dilation and still encodes to `pd0` so it doesn't alias the default.
@@ -53,7 +53,7 @@ def build_param_suffix(
     `bk{N}` and `bs{val}` respectively. Any change in either produces
     a separate output file so feather sweeps don't overwrite each other.
 
-    The three feather params (feather_dilate_size, blur_ksize, blur_sigma)
+    The three feather params (mask_dilate_size, blur_ksize, blur_sigma)
     and soft_mask_dilate_size all affect ONLY stage 4-6 outputs. Callers
     that compute the suffix for stage 1-2 / stage 3 paths should pass
     defaults for these (or call without them).
@@ -69,8 +69,8 @@ def build_param_suffix(
         bits.append(f"tn{tile_num}")
     if depth_dilate_size and depth_dilate_size > 0:
         bits.append(f"dd{int(depth_dilate_size)}")
-    if feather_dilate_size != 5:
-        bits.append(f"pd{int(feather_dilate_size)}")
+    if mask_dilate_size != 5:
+        bits.append(f"pd{int(mask_dilate_size)}")
     if blur_ksize != 21:
         bits.append(f"bk{int(blur_ksize)}")
     if blur_sigma != 7.0:

@@ -20,9 +20,9 @@
 #   --tile_num N             (default: 2)
 #   --upscale_method NAME    (bicubic / lanczos / bilinear)
 #   --depth_dilate_size N    (4K depth max-filter kernel; 0 = off, try 5/7/11)
-#   --debug_dilation BOOL    (if True AND dilate_size>0, save pre-dilation
+#   --debug_dilation BOOL    (if True AND mask_dilate_size>0, save pre-dilation
 #                             depth_vis/warped/mask + 2x3 comparison grid)
-#   --dilate_size N          (feather: default 5)
+#   --mask_dilate_size N          (feather: default 5)
 #   --blur_ksize N           (feather: default 21)
 #   --blur_sigma N           (feather: default 7.0)
 #   --soft_mask_dilate_size N (fusion-weight max-filter, applied AFTER blur;
@@ -70,7 +70,7 @@ while [ $# -gt 0 ]; do
         --upscale_method)      UPSCALE="$2"; shift 2 ;;
         --depth_dilate_size)   DEPTH_DILATE="$2"; shift 2 ;;
         --debug_dilation)      DEBUG_DILATION="$2"; shift 2 ;;
-        --dilate_size)         DILATE="$2"; shift 2 ;;
+        --mask_dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
         --soft_mask_dilate_size) SD="$2"; shift 2 ;;
@@ -147,7 +147,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --upscale_method   "$UPSCALE" \
         --tile_num         "$TILE_NUM" \
         --depth_dilate_size "$DEPTH_DILATE" \
-        --dilate_size      "$DILATE" \
+        --mask_dilate_size      "$DILATE" \
         --blur_ksize       "$BLUR_K" \
         --blur_sigma       "$BLUR_S" \
         --soft_mask_dilate_size "$SD" \

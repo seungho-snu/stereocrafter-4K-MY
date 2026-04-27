@@ -145,7 +145,7 @@ bash run_hires_fusion.sh video.mp4
 
 # Stage 5 (feather fusion) 파라미터만 바꿔 재실행
 rm outputs_hires_fusion/*_stage5_*.mp4 outputs_hires_fusion/*_final_*.mp4
-bash run_hires_fusion.sh video.mp4 --dilate_size 7 --blur_sigma 10
+bash run_hires_fusion.sh video.mp4 --mask_dilate_size 7 --blur_sigma 10
 # Stage 1-2-3는 기존 결과 재활용됨
 ```
 

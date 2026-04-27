@@ -7,7 +7,7 @@ Runs as an INDEPENDENT process. Pure CPU (numpy/cv2). No CUDA needed.
 Inputs:
     --input_video, --save_dir, (suffix determinant params)
     --upscale_method {bicubic, lanczos, bilinear}
-    --dilate_size, --blur_ksize, --blur_sigma
+    --mask_dilate_size, --blur_ksize, --blur_sigma
     --soft_mask_dilate_size (post-blur dilation of float fusion weight)
     --debug_fusion (when True AND soft_mask_dilate_size > 0, saves extra
         files and composes a 2x2 debug grid comparing pre vs post)
@@ -79,7 +79,7 @@ def _compose_halfwidth_sbs(left_4k: np.ndarray, right_4k: np.ndarray) -> np.ndar
 # =============================================================================
 def _build_weight_video(
     mask_video_binary: np.ndarray,
-    dilate_size: int,
+    mask_dilate_size: int,
     blur_ksize: int,
     blur_sigma: float,
     soft_mask_dilate_size: int,
@@ -100,7 +100,7 @@ def _build_weight_video(
     for t in range(N):
         out[t] = feather_mask(
             mask_video_binary[t],
-            dilate_size=dilate_size,
+            mask_dilate_size=mask_dilate_size,
             blur_ksize=blur_ksize,
             blur_sigma=blur_sigma,
             soft_mask_dilate_size=soft_mask_dilate_size,
@@ -220,7 +220,7 @@ def main(
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
-    dilate_size: int = 5,
+    mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
@@ -246,7 +246,7 @@ def main(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
-        feather_dilate_size=dilate_size,
+        mask_dilate_size=mask_dilate_size,
         blur_ksize=blur_ksize,
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
@@ -311,7 +311,7 @@ def main(
                   f"POST (sd={soft_mask_dilate_size}) fusion weights + fused")
         else:
             print(f"[stage 5] feather fusion "
-                  f"(dilate={dilate_size}, blur={blur_ksize}, sigma={blur_sigma}, "
+                  f"(dilate={mask_dilate_size}, blur={blur_ksize}, sigma={blur_sigma}, "
                   f"sd={soft_mask_dilate_size})")
 
         warped_4k, _ = read_video(paths["warped"])
@@ -324,7 +324,7 @@ def main(
             print(f"[stage 5 debug] building pre-dilation fusion weight")
             weight_pre = _build_weight_video(
                 mask_binary,
-                dilate_size=dilate_size,
+                mask_dilate_size=mask_dilate_size,
                 blur_ksize=blur_ksize, blur_sigma=blur_sigma,
                 soft_mask_dilate_size=0,
             )
@@ -337,7 +337,7 @@ def main(
                   f"(sd={soft_mask_dilate_size})")
             weight_post = _build_weight_video(
                 mask_binary,
-                dilate_size=dilate_size,
+                mask_dilate_size=mask_dilate_size,
                 blur_ksize=blur_ksize, blur_sigma=blur_sigma,
                 soft_mask_dilate_size=soft_mask_dilate_size,
             )
@@ -358,7 +358,7 @@ def main(
             # Non-debug path: single fusion with the user-specified sd
             fused_4k = fuse_video(
                 warped_4k, inpaint_right_4k, mask_binary,
-                dilate_size=dilate_size,
+                mask_dilate_size=mask_dilate_size,
                 blur_ksize=blur_ksize,
                 blur_sigma=blur_sigma,
                 soft_mask_dilate_size=soft_mask_dilate_size,

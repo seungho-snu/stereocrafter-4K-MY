@@ -26,7 +26,7 @@ import cv2
 
 def feather_mask(
     binary_mask: np.ndarray,
-    dilate_size: int = 5,
+    mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
@@ -37,7 +37,7 @@ def feather_mask(
 
     Pipeline:
         binary_mask
-          -> cv2.dilate (binary, if dilate_size > 0)    # expands hole pre-blur
+          -> cv2.dilate (binary, if mask_dilate_size > 0)    # expands hole pre-blur
           -> cv2.GaussianBlur (soft ramp)
           -> cv2.dilate (float, if soft_mask_dilate_size > 0)  # expands the
              final fusion weight AFTER blur, pushing the "100% inpaint"
@@ -49,7 +49,7 @@ def feather_mask(
     ----------
     binary_mask : np.ndarray
         uint8 or bool, shape (H, W) or (H, W, 1). Nonzero = hole.
-    dilate_size : int
+    mask_dilate_size : int
         Size of the square dilation kernel applied to the BINARY mask before
         blurring. 0 disables. Typical 3-7. Does not encode into the output
         filename -- it's a per-run blend tuning knob.
@@ -60,7 +60,7 @@ def feather_mask(
     soft_mask_dilate_size : int
         Size of the grayscale max-filter kernel applied to the FLOAT soft
         mask (the fusion weight itself) AFTER the Gaussian blur. 0 disables.
-        Typical values at 4K: 5, 11, 21. Unlike dilate_size, this is a
+        Typical values at 4K: 5, 11, 21. Unlike mask_dilate_size, this is a
         "mask identity" knob -- it encodes into the filename suffix as
         `sd{N}` so runs with different values produce separate files.
 
@@ -74,8 +74,8 @@ def feather_mask(
         binary_mask = binary_mask[..., 0]
     m = (binary_mask > 0).astype(np.uint8) * 255
 
-    if dilate_size > 0:
-        k = np.ones((dilate_size, dilate_size), np.uint8)
+    if mask_dilate_size > 0:
+        k = np.ones((mask_dilate_size, mask_dilate_size), np.uint8)
         m = cv2.dilate(m, k, iterations=1)
 
     m_float = m.astype(np.float32) / 255.0
@@ -102,7 +102,7 @@ def fuse_splat_and_inpaint(
     splat_frame: np.ndarray,
     inpaint_frame: np.ndarray,
     binary_mask: np.ndarray,
-    dilate_size: int = 5,
+    mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
@@ -123,7 +123,7 @@ def fuse_splat_and_inpaint(
         upsampled to match splat_frame's resolution).
     binary_mask : np.ndarray
         uint8 or bool, shape (H, W) or (H, W, 1). Nonzero = hole.
-    dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
+    mask_dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
         Passed through to feather_mask().
 
     Returns
@@ -138,7 +138,7 @@ def fuse_splat_and_inpaint(
 
     soft = feather_mask(
         binary_mask,
-        dilate_size=dilate_size,
+        mask_dilate_size=mask_dilate_size,
         blur_ksize=blur_ksize,
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
@@ -156,7 +156,7 @@ def fuse_video(
     splat_video: np.ndarray,
     inpaint_video: np.ndarray,
     mask_video: np.ndarray,
-    dilate_size: int = 5,
+    mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
@@ -187,7 +187,7 @@ def fuse_video(
             splat_video[t],
             inpaint_video[t],
             mask_video[t],
-            dilate_size=dilate_size,
+            mask_dilate_size=mask_dilate_size,
             blur_ksize=blur_ksize,
             blur_sigma=blur_sigma,
             soft_mask_dilate_size=soft_mask_dilate_size,
