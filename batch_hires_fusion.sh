@@ -59,6 +59,10 @@ UPSCALE="bicubic"
 DILATE=5
 BLUR_K=21
 BLUR_S=7.0
+DEPTH_DILATE=0
+DEBUG_DILATION=False
+SD=0
+DEBUG_FUSION=False
 FULL_NAMES=False
 PROC_LEN=-1
 PER_VIDEO="true"
@@ -78,6 +82,10 @@ while [ $# -gt 0 ]; do
         --mask_dilate_size)         DILATE="$2"; shift 2 ;;
         --blur_ksize)          BLUR_K="$2"; shift 2 ;;
         --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --depth_dilate_size)   DEPTH_DILATE="$2"; shift 2 ;;
+        --debug_dilation)      DEBUG_DILATION="$2"; shift 2 ;;
+        --soft_mask_dilate_size) SD="$2"; shift 2 ;;
+        --debug_fusion)        DEBUG_FUSION="$2"; shift 2 ;;
         --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --per_video)           PER_VIDEO="$2"; shift 2 ;;
@@ -111,6 +119,9 @@ echo "  max_disp         = $MAX_DISP"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
+echo "  depth_dilate     = $DEPTH_DILATE  (debug=$DEBUG_DILATION)"
+echo "  soft_mask_dilate = $SD  (debug=$DEBUG_FUSION)"
+echo "  full_param_names = $FULL_NAMES"
 echo "  per_video        = $PER_VIDEO"
 echo "  stop_on_error    = $STOP_ON_ERR"
 echo ""
@@ -135,6 +146,10 @@ run_one_stage () {
         --mask_dilate_size         "$DILATE" \
         --blur_ksize          "$BLUR_K" \
         --blur_sigma          "$BLUR_S" \
+        --depth_dilate_size   "$DEPTH_DILATE" \
+        --debug_dilation      "$DEBUG_DILATION" \
+        --soft_mask_dilate_size "$SD" \
+        --debug_fusion        "$DEBUG_FUSION" \
         --full_param_names    "$FULL_NAMES" \
         --process_length      "$PROC_LEN" \
         --pre_trained_path    "$PRE_TRAINED" \
@@ -175,6 +190,10 @@ if [ "$PER_VIDEO" = "true" ]; then
             --mask_dilate_size         "$DILATE" \
             --blur_ksize          "$BLUR_K" \
             --blur_sigma          "$BLUR_S" \
+            --depth_dilate_size   "$DEPTH_DILATE" \
+            --debug_dilation      "$DEBUG_DILATION" \
+            --soft_mask_dilate_size "$SD" \
+            --debug_fusion        "$DEBUG_FUSION" \
             --full_param_names    "$FULL_NAMES" \
             --process_length      "$PROC_LEN" \
             --pre_trained_path    "$PRE_TRAINED" \
