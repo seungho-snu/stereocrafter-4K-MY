@@ -38,6 +38,8 @@ seungho-snu/stereocrafter-3d-photo-4K  ← 이미지 입력 버전
 4K video
     ↓
 stage12_depth_splat.py       [GPU: DepthCrafter + Forward_Warp]
+    │   또는
+stage12_depth_v2.py          [GPU: pluggable depth (DAv2/external) + Forward_Warp]
     ↓ (process exits, CUDA context released)
 stage3_grid_inpaint.py       [GPU: StereoCrafter inpaint as subprocess]
     ↓ (process exits)
@@ -47,6 +49,12 @@ stage456_fusion_sbs.py       [CPU: upsample + feather fuse + half-width SBS]
 ```
 
 각 stage가 **독립 Python 프로세스**. `run_hires_fusion.sh`가 순차 호출.
+
+`--depth_model` 디스패치:
+- `depthcrafter` (default) → `stage12_depth_splat.py` (frozen 원본 경로). 캐시 호환.
+- `dav2` / `external`     → `stage12_depth_v2.py` (provider 추상화 + `_dm{name}` suffix).
+
+`stage3` / `stage456`는 동일한 `--depth_model`을 받아 매칭되는 upstream 파일 찾음.
 
 ## 확정된 검증 패턴 — 변경 금지
 
@@ -82,6 +90,12 @@ wanted index: -1` 에러.
 `hires_utils.py::build_param_suffix()`. 기본값이면 빈 suffix → clean한 이름.
 스위프 시 clobber 방지. 현재 인코딩: `_md{disp}_dr{depth_res}_up{upscale[:3]}_tn{tile_num}`.
 
+`build_param_suffix_v2(depth_model, dav2_size, depth_path, **kwargs)`는 위 함수를
+래핑하면서 `_dm{name}` bit을 맨 앞에 붙임 (depth-source identity). `depth_model
+='depthcrafter'`(default)일 때 dm-bit이 비어 있어 결과 suffix가 legacy 출력과
+byte-equal — 기존 캐시 그대로 재사용. **기존 `build_param_suffix` 시그니처는
+변경 금지** (3d-photo-4K가 복사해서 사용 중).
+
 ## 환경 설정 (슈퍼컴 `.venv` 기준)
 
 프로젝트 루트에 `env.sh`:
@@ -104,8 +118,12 @@ pip uninstall -y xformers
 
 ```
 hires_utils.py              suffix 인코딩, stage 경로 lookup, video I/O
+                            (build_param_suffix_v2 = depth-model-aware wrapper)
 fusion.py                   alpha-feather blending. self-test 포함.
-stage12_depth_splat.py      Stage 1-2 (DepthCrafter + 4K forward warp)
+depth_providers.py          DepthProvider ABC + DepthCrafter/DAv2/External
+                            providers + make_provider() factory
+stage12_depth_splat.py      Stage 1-2 (DepthCrafter + 4K forward warp). 원본, frozen.
+stage12_depth_v2.py         Stage 1-2 v2 dispatcher (--depth_model)
 stage3_grid_inpaint.py      Stage 3 (1920 grid + StereoCrafter subprocess)
 stage456_fusion_sbs.py      Stage 4-6 (upsample + fuse + half-width SBS)
 run_hires_fusion.sh         단일 비디오 orchestrator

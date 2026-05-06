@@ -232,8 +232,9 @@ Standard StereoCrafter works best at ≤1920 long-side. Running a raw 4K input t
 Hi-res Fusion solves this by running geometry and diffusion at **different resolutions** and fusing the results:
 
 ```
-4K input  →  DepthCrafter @ depth_res (1920 default)  →  depth upsampled to 4K
-            │                                            (optional: --depth_dilate_size)
+4K input  →  depth model @ depth_res  →  depth upsampled to 4K
+            │   (DepthCrafter / DAv2 / external — see --depth_model)
+            │                              (optional: --depth_dilate_size)
             │
             ├──  4K forward warp        →  4K right view (sharp, has holes)
             │                                 + 4K occlusion mask
@@ -274,6 +275,7 @@ The pipeline is split into three independent Python scripts, each invoked as its
 | Script | Work | GPU? |
 |---|---|---|
 | `stage12_depth_splat.py` | DepthCrafter @ depth_res → bicubic up to 4K → optional depth dilation → 4K forward warp | Yes (~20-30 GB) |
+| `stage12_depth_v2.py` | Same as above but with **pluggable depth source** (`--depth_model`); used when you select DAv2 or an external depth file | Yes |
 | `stage3_grid_inpaint.py` | Compose 2×2 grid at 1920 → call StereoCrafter `inpainting_inference.py` as subprocess | Yes (~30 GB for child) |
 | `stage456_fusion_sbs.py` | Upsample inpaint 1920→4K → alpha-feather fuse → half-width SBS | No (pure numpy/cv2) |
 
@@ -284,6 +286,69 @@ Each script writes standardized intermediate files so you can re-run any single 
 bash run_hires_fusion.sh video.mp4 --only_stage 456 \
     --mask_dilate_size 7 --blur_sigma 10
 ```
+
+### Depth-model selection (`--depth_model`)
+
+The depth source is pluggable. `run_hires_fusion.sh --depth_model NAME` chooses one of three backends; non-default backends route Stage 1-2 through `stage12_depth_v2.py` and tag every output filename with a `_dm{name}` suffix bit so different backends do not clobber each other's outputs.
+
+| `--depth_model` | Stage 1-2 entry | Suffix bit | Notes |
+|---|---|---|---|
+| `depthcrafter` (default) | `stage12_depth_splat.py` | _(none)_ | Frozen original path. Filenames are byte-identical to pre-feature outputs, so existing cached files are reused. |
+| `dav2` | `stage12_depth_v2.py` | `_dmdav2{s\|b\|l\|g}` | Per-frame Depth Anything V2. Two backends via `--dav2_backend`: `native` (default; submodule + local `.pth`) or `hf` (HuggingFace transformers, auto-download). |
+| `external` | `stage12_depth_v2.py` | `_dmext_{stem}` | Read pre-computed depth from `--depth_path` (`.npz` with key `'depth'`, or directory of `.npy` / `.png` per-frame files). For metric-depth sources (e.g. Depth Pro), pass `--invert_depth True`. |
+
+Examples:
+
+```bash
+# DAv2-large via the native submodule path (default backend = native)
+bash run_hires_fusion.sh video.mp4 --depth_model dav2 --dav2_size large \
+    --temporal_sigma 1.5
+
+# DAv2-giant via HuggingFace (no submodule needed)
+bash run_hires_fusion.sh video.mp4 --depth_model dav2 --dav2_size giant \
+    --dav2_backend hf --temporal_sigma 1.5
+
+# External depth from a pre-computed .npz
+bash run_hires_fusion.sh video.mp4 --depth_model external \
+    --depth_path ./depths/marigold.npz --temporal_sigma 1.0
+```
+
+Key flags shared by `dav2` and `external`:
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--temporal_sigma N` | `0.0` | Gaussian smoothing along the time axis after upsample-to-4K. Per-frame depth estimators flicker; `1.5` is a good starting point for DAv2. DepthCrafter is already temporally coherent and ignores this flag. |
+
+DAv2-specific flags:
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--dav2_size {small\|base\|large\|giant}` | `large` | ViT encoder. Quality vs. speed: `vits` < `vitb` < `vitl` ≪ `vitg`. |
+| `--dav2_backend {native\|hf}` | `native` | `native` reads from `dependency/Depth-Anything-V2` submodule + `weights/depth_anything_v2_<enc>.pth`. `hf` uses `transformers.pipeline("depth-estimation", "depth-anything/Depth-Anything-V2-{Size}-hf")` and auto-downloads. |
+| `--dav2_checkpoint PATH` | `weights/depth_anything_v2_<enc>.pth` | Override path for native backend. |
+| `--dav2_depth_res N` | `1024` | Working long-side for the ViT (separate from `--depth_res` which only applies to DepthCrafter). |
+
+External-specific flags:
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--depth_path PATH` | _required_ | `.npz` file (key `'depth'`, shape `(N, h, w)`) **or** directory of per-frame `.npy` / `.png` files (sorted lexically). 16-bit PNGs are auto-detected. |
+| `--invert_depth BOOL` | `False` | Set `True` if your source uses metric depth (closer = smaller). Pipeline is internally inverse-depth (closer = larger). |
+
+#### One-time setup for `dav2 --dav2_backend native`
+
+```bash
+# 1. Pull the submodule
+git submodule update --init dependency/Depth-Anything-V2
+
+# 2. Download the checkpoint(s) you want into ./weights/
+#    (URL pattern: https://huggingface.co/depth-anything/Depth-Anything-V2-{Size}/resolve/main/depth_anything_v2_{enc}.pth)
+mkdir -p weights
+wget -O weights/depth_anything_v2_vitl.pth \
+  https://huggingface.co/depth-anything/Depth-Anything-V2-Large/resolve/main/depth_anything_v2_vitl.pth
+```
+
+For the HF backend just `pip install transformers` and the model is fetched on first call into the standard HuggingFace cache.
 
 ### Intermediate files
 
@@ -470,6 +535,8 @@ Read that as: `max_disp=20, depth_res=1920, upscale=bicubic, tile_num=2, depth_d
 
 | Code | Param | Notes |
 |---|---|---|
+| `dmdav2{s\|b\|l\|g}` | `--depth_model dav2 --dav2_size ...` | Stage 1-2 (depth-source identity). Empty when `--depth_model depthcrafter` (default) so legacy filenames are preserved. |
+| `dmext_{stem}` | `--depth_model external --depth_path ...` | Stage 1-2. Stem is the basename of `--depth_path` (sanitized, max 24 chars). |
 | `md{N}` | `--max_disp` | Stage 1-2 |
 | `dr{N}` | `--depth_res` | Stage 1-2 |
 | `up{lan,bic,bil}` | `--upscale_method` | Stage 4-6 input |
