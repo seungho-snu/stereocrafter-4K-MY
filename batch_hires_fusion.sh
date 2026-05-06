@@ -30,11 +30,16 @@
 #   bash batch_hires_fusion.sh <input_folder> [options]
 #
 # Options:
-#   same as run_hires_fusion.sh plus:
+#   same as run_hires_fusion.sh (all options are forwarded), plus:
 #     --per_video BOOL        (true = each video full pipeline then next,
 #                               false = all videos stage 1-2 -> all stage 3 -> all stage 4-6;
 #                               default: true)
 #     --stop_on_error BOOL    (false = keep going, log failures; default: false)
+#
+#   This includes the depth-model dispatch flags --depth_model, --dav2_size,
+#   --dav2_backend, --dav2_checkpoint, --dav2_input_size, --depth_path,
+#   --invert_depth, --temporal_sigma. They behave identically to their
+#   single-video counterparts in run_hires_fusion.sh.
 # =============================================================================
 set -euo pipefail
 
@@ -68,6 +73,16 @@ PROC_LEN=-1
 PER_VIDEO="true"
 STOP_ON_ERR="false"
 
+# ---- depth-model dispatch (forwarded to run_hires_fusion.sh) ----
+DEPTH_MODEL="depthcrafter"
+DAV2_SIZE="large"
+DAV2_BACKEND="native"
+DAV2_CHECKPOINT=""
+DAV2_INPUT_SIZE=1078
+DEPTH_PATH=""
+INVERT_DEPTH=False
+TEMPORAL_SIGMA=0.0
+
 PRE_TRAINED="./weights/stable-video-diffusion-img2vid-xt-1-1"
 DEPTHCRAFTER="./weights/DepthCrafter"
 STEREOCRAFTER="./weights/StereoCrafter"
@@ -93,6 +108,15 @@ while [ $# -gt 0 ]; do
         --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
         --depthcrafter_path)   DEPTHCRAFTER="$2"; shift 2 ;;
         --stereocrafter_path)  STEREOCRAFTER="$2"; shift 2 ;;
+        # ---- depth-model dispatch ----
+        --depth_model)         DEPTH_MODEL="$2"; shift 2 ;;
+        --dav2_size)           DAV2_SIZE="$2"; shift 2 ;;
+        --dav2_backend)        DAV2_BACKEND="$2"; shift 2 ;;
+        --dav2_checkpoint)     DAV2_CHECKPOINT="$2"; shift 2 ;;
+        --dav2_input_size)     DAV2_INPUT_SIZE="$2"; shift 2 ;;
+        --depth_path)          DEPTH_PATH="$2"; shift 2 ;;
+        --invert_depth)        INVERT_DEPTH="$2"; shift 2 ;;
+        --temporal_sigma)      TEMPORAL_SIGMA="$2"; shift 2 ;;
         *) echo "[ERROR] unknown option: $1"; exit 1 ;;
     esac
 done
@@ -122,6 +146,20 @@ echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  depth_dilate     = $DEPTH_DILATE  (debug=$DEBUG_DILATION)"
 echo "  soft_mask_dilate = $SD  (debug=$DEBUG_FUSION)"
 echo "  full_param_names = $FULL_NAMES"
+echo "  depth_model      = $DEPTH_MODEL"
+case "$DEPTH_MODEL" in
+    dav2)
+        echo "    dav2_size       = $DAV2_SIZE"
+        echo "    dav2_backend    = $DAV2_BACKEND"
+        echo "    dav2_input_size = $DAV2_INPUT_SIZE  (short side)"
+        echo "    temporal_sigma  = $TEMPORAL_SIGMA"
+        ;;
+    external)
+        echo "    depth_path      = $DEPTH_PATH"
+        echo "    invert_depth    = $INVERT_DEPTH"
+        echo "    temporal_sigma  = $TEMPORAL_SIGMA"
+        ;;
+esac
 echo "  per_video        = $PER_VIDEO"
 echo "  stop_on_error    = $STOP_ON_ERR"
 echo ""
@@ -132,30 +170,51 @@ echo ""
 declare -a SUCCESS_LIST
 declare -a FAIL_LIST
 
+# Build the common arg list once -- reused by both per_video and stage-grouped paths.
+# Optional args (dav2_checkpoint, depth_path) only included when non-empty so
+# run_hires_fusion.sh's empty-string guards work correctly.
+build_common_args () {
+    COMMON_ARGS=(
+        --save_dir            "$SAVE_DIR"
+        --depth_res           "$DEPTH_RES"
+        --max_disp            "$MAX_DISP"
+        --tile_num            "$TILE_NUM"
+        --upscale_method      "$UPSCALE"
+        --mask_dilate_size    "$DILATE"
+        --blur_ksize          "$BLUR_K"
+        --blur_sigma          "$BLUR_S"
+        --depth_dilate_size   "$DEPTH_DILATE"
+        --debug_dilation      "$DEBUG_DILATION"
+        --soft_mask_dilate_size "$SD"
+        --debug_fusion        "$DEBUG_FUSION"
+        --full_param_names    "$FULL_NAMES"
+        --process_length      "$PROC_LEN"
+        --pre_trained_path    "$PRE_TRAINED"
+        --depthcrafter_path   "$DEPTHCRAFTER"
+        --stereocrafter_path  "$STEREOCRAFTER"
+        # depth-model dispatch
+        --depth_model         "$DEPTH_MODEL"
+        --dav2_size           "$DAV2_SIZE"
+        --dav2_backend        "$DAV2_BACKEND"
+        --dav2_input_size     "$DAV2_INPUT_SIZE"
+        --invert_depth        "$INVERT_DEPTH"
+        --temporal_sigma      "$TEMPORAL_SIGMA"
+    )
+    if [ -n "$DAV2_CHECKPOINT" ]; then
+        COMMON_ARGS+=(--dav2_checkpoint "$DAV2_CHECKPOINT")
+    fi
+    if [ -n "$DEPTH_PATH" ]; then
+        COMMON_ARGS+=(--depth_path "$DEPTH_PATH")
+    fi
+}
+build_common_args
+
 run_one_stage () {
     # Args: <stage_tag> <video_path> <only_stage_value>
     local TAG="$1"; local VID="$2"; local STAGE="$3"
     echo "--- [$TAG] $VID ---"
     set +e
-    bash run_hires_fusion.sh "$VID" \
-        --save_dir            "$SAVE_DIR" \
-        --depth_res           "$DEPTH_RES" \
-        --max_disp            "$MAX_DISP" \
-        --tile_num            "$TILE_NUM" \
-        --upscale_method      "$UPSCALE" \
-        --mask_dilate_size         "$DILATE" \
-        --blur_ksize          "$BLUR_K" \
-        --blur_sigma          "$BLUR_S" \
-        --depth_dilate_size   "$DEPTH_DILATE" \
-        --debug_dilation      "$DEBUG_DILATION" \
-        --soft_mask_dilate_size "$SD" \
-        --debug_fusion        "$DEBUG_FUSION" \
-        --full_param_names    "$FULL_NAMES" \
-        --process_length      "$PROC_LEN" \
-        --pre_trained_path    "$PRE_TRAINED" \
-        --depthcrafter_path   "$DEPTHCRAFTER" \
-        --stereocrafter_path  "$STEREOCRAFTER" \
-        --only_stage          "$STAGE"
+    bash run_hires_fusion.sh "$VID" "${COMMON_ARGS[@]}" --only_stage "$STAGE"
     local rc=$?
     set -e
     if [ $rc -ne 0 ]; then
@@ -181,24 +240,7 @@ if [ "$PER_VIDEO" = "true" ]; then
         echo "  [$idx/$N]  VIDEO: $v"
         echo "============================================================"
         set +e
-        bash run_hires_fusion.sh "$v" \
-            --save_dir            "$SAVE_DIR" \
-            --depth_res           "$DEPTH_RES" \
-            --max_disp            "$MAX_DISP" \
-            --tile_num            "$TILE_NUM" \
-            --upscale_method      "$UPSCALE" \
-            --mask_dilate_size         "$DILATE" \
-            --blur_ksize          "$BLUR_K" \
-            --blur_sigma          "$BLUR_S" \
-            --depth_dilate_size   "$DEPTH_DILATE" \
-            --debug_dilation      "$DEBUG_DILATION" \
-            --soft_mask_dilate_size "$SD" \
-            --debug_fusion        "$DEBUG_FUSION" \
-            --full_param_names    "$FULL_NAMES" \
-            --process_length      "$PROC_LEN" \
-            --pre_trained_path    "$PRE_TRAINED" \
-            --depthcrafter_path   "$DEPTHCRAFTER" \
-            --stereocrafter_path  "$STEREOCRAFTER"
+        bash run_hires_fusion.sh "$v" "${COMMON_ARGS[@]}"
         rc=$?
         set -e
         elapsed=$(( $(date +%s) - video_start ))
