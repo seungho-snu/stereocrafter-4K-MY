@@ -195,6 +195,12 @@ class DepthAnythingV2Provider(DepthProvider):
     backend='hf':     uses transformers' depth-estimation pipeline.
                       Auto-downloads weights to HF cache.
 
+    Sizing convention follows DAv2 official: `input_size` is the SHORT-side
+    target (analogous to DAv2's `--image-size`), with the long side scaled
+    proportionally and both snapped to multiples of 14 (ViT patch size).
+    Defaults: `input_size=1078` (= 14 x 77), which matches the short side of
+    1080p input almost exactly, and downsamples 4K (short=2160) by 2x.
+
     Per-frame inference loses the temporal coherence that DepthCrafter's
     video-diffusion gives, so `temporal_sigma > 0` is strongly recommended
     for video input (typical: 1.0 ~ 2.0).
@@ -214,7 +220,7 @@ class DepthAnythingV2Provider(DepthProvider):
         size: str = "large",
         backend: str = "native",
         checkpoint_path: Optional[str] = None,
-        depth_res: int = 1024,
+        input_size: int = 1078,
         temporal_sigma: float = 1.5,
         batch_size: int = 4,
     ):
@@ -225,7 +231,7 @@ class DepthAnythingV2Provider(DepthProvider):
         self.size = size
         self.backend = backend
         self.checkpoint_path = checkpoint_path
-        self.depth_res = depth_res
+        self.input_size = input_size
         self.temporal_sigma = temporal_sigma
         self.batch_size = batch_size
 
@@ -295,21 +301,31 @@ class DepthAnythingV2Provider(DepthProvider):
         vid = VideoReader(input_video, ctx=cpu(0))
         oh, ow = vid.get_batch([0]).shape[1:3]
         fps = float(vid.get_avg_fps())
-        scale = self.depth_res / max(oh, ow)
-        # DAv2 uses ViT with patch_size=14
+        # Short-side scaling, mirroring DAv2's official `image2tensor` Resize
+        # (resize_method='lower_bound'): short side becomes input_size, long
+        # side scales proportionally. Both then snapped to multiples of 14
+        # (ViT patch size).
+        scale = self.input_size / min(oh, ow)
         h = round(oh * scale / 14) * 14
         w = round(ow * scale / 14) * 14
         vid2 = VideoReader(input_video, ctx=cpu(0), width=w, height=h)
         n = len(vid2) if process_length < 0 else min(process_length, len(vid2))
         frames_np = vid2.get_batch(list(range(n))).asnumpy()  # (n, h, w, 3) uint8 RGB
-        print(f"[DAv2-{self.backend}] {oh}x{ow} -> depth_res {h}x{w}, frames={n}")
+        short_in, long_in = min(oh, ow), max(oh, ow)
+        short_out, long_out = min(h, w), max(h, w)
+        print(f"[DAv2-{self.backend}] {oh}x{ow} (short={short_in}) "
+              f"-> {h}x{w} (short={short_out}, input_size={self.input_size}), "
+              f"frames={n}")
 
         depth_low = np.empty((n, h, w), dtype=np.float32)
         if self.backend == "native":
             with torch.inference_mode():
                 for i in range(n):
                     bgr = cv2.cvtColor(frames_np[i], cv2.COLOR_RGB2BGR)
-                    d = self.model.infer_image(bgr, input_size=max(h, w))
+                    # We already pre-resized to a 14-multiple at the requested
+                    # short-side. DAv2's internal image2tensor Resize is a
+                    # no-op in that case. Pass input_size for correctness.
+                    d = self.model.infer_image(bgr, input_size=self.input_size)
                     if d.shape != (h, w):
                         d = cv2.resize(d, (w, h), interpolation=cv2.INTER_LINEAR)
                     depth_low[i] = d.astype(np.float32)
@@ -469,7 +485,7 @@ def make_provider(args) -> DepthProvider:
         dav2_size              : 'small'|'base'|'large'|'giant' (dav2)
         dav2_backend           : 'native'|'hf'                  (dav2)
         dav2_checkpoint        : str | None                     (dav2)
-        dav2_depth_res         : int                            (dav2)
+        dav2_input_size        : int   (short-side, 14-multiple)(dav2)
         depth_path             : str                            (external)
         invert_depth           : bool                           (external)
         temporal_sigma         : float                          (dav2 / external)
@@ -486,7 +502,7 @@ def make_provider(args) -> DepthProvider:
             size=getattr(args, "dav2_size", "large"),
             backend=getattr(args, "dav2_backend", "native"),
             checkpoint_path=getattr(args, "dav2_checkpoint", None),
-            depth_res=getattr(args, "dav2_depth_res", 1024),
+            input_size=getattr(args, "dav2_input_size", 1078),
             temporal_sigma=getattr(args, "temporal_sigma", 1.5),
         )
     if dm == "external":

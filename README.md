@@ -326,7 +326,7 @@ DAv2-specific flags:
 | `--dav2_size {small\|base\|large\|giant}` | `large` | ViT encoder. Quality vs. speed: `vits` < `vitb` < `vitl` ≪ `vitg`. |
 | `--dav2_backend {native\|hf}` | `native` | `native` reads from `dependency/Depth-Anything-V2` submodule + `weights/depth_anything_v2_<enc>.pth`. `hf` uses `transformers.pipeline("depth-estimation", "depth-anything/Depth-Anything-V2-{Size}-hf")` and auto-downloads. |
 | `--dav2_checkpoint PATH` | `weights/depth_anything_v2_<enc>.pth` | Override path for native backend. |
-| `--dav2_depth_res N` | `1024` | Working long-side for the ViT (separate from `--depth_res` which only applies to DepthCrafter). |
+| `--dav2_input_size N` | `1078` (= 14×77) | **Short-side** target, mirroring DAv2 official `--image-size`. The long side is scaled proportionally and both are snapped to multiples of 14 (ViT patch size). Default 1078 matches 1080p input almost exactly (1078×1918) and downsamples 4K input by 2× (also 1078×1918). |
 
 External-specific flags:
 

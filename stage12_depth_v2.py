@@ -27,7 +27,8 @@ Inputs (CLI flags via Fire):
     --dav2_size {small|base|large|giant}  default: large
     --dav2_backend {native|hf}            default: native (submodule path)
     --dav2_checkpoint PATH                native: defaults to weights/depth_anything_v2_<enc>.pth
-    --dav2_depth_res N                    default: 1024
+    --dav2_input_size N                   short-side target, 14-multiple snap (default: 1078)
+                                          Mirrors DAv2 official `--image-size`.
     --temporal_sigma N                    default: 0 for depthcrafter, recommend 1.5 for dav2
 
     External-only:
@@ -223,7 +224,7 @@ def main(
     dav2_size: str = "large",                   # small | base | large | giant
     dav2_backend: str = "native",               # native | hf
     dav2_checkpoint: str = None,
-    dav2_depth_res: int = 1024,
+    dav2_input_size: int = 1078,                # short-side target (DAv2 convention)
 
     # ---- External-only ----
     depth_path: str = None,
@@ -288,7 +289,7 @@ def main(
         dav2_size=dav2_size,
         dav2_backend=dav2_backend,
         dav2_checkpoint=dav2_checkpoint,
-        dav2_depth_res=dav2_depth_res,
+        dav2_input_size=dav2_input_size,
         depth_path=depth_path,
         invert_depth=invert_depth,
         temporal_sigma=temporal_sigma,

@@ -33,7 +33,8 @@
 #                            | hf  (HuggingFace transformers, no submodule)
 #   --dav2_checkpoint PATH   override default weights path
 #                            (default: weights/depth_anything_v2_<enc>.pth)
-#   --dav2_depth_res N       (default 1024; ViT input long-side)
+#   --dav2_input_size N      short-side target, snapped to 14 multiple
+#                            (default 1078 = 14*77; matches DAv2 official `--image-size`).
 #
 #   ---- External-only ------------------------------------------------------
 #   --depth_path PATH        .npz (key='depth') or directory of .npy / .png
@@ -91,7 +92,7 @@ DEPTH_RES=1920
 DAV2_SIZE="large"
 DAV2_BACKEND="native"
 DAV2_CHECKPOINT=""
-DAV2_DEPTH_RES=1024
+DAV2_INPUT_SIZE=1078
 
 # External
 DEPTH_PATH=""
@@ -134,7 +135,7 @@ while [ $# -gt 0 ]; do
         --dav2_size)             DAV2_SIZE="$2"; shift 2 ;;
         --dav2_backend)          DAV2_BACKEND="$2"; shift 2 ;;
         --dav2_checkpoint)       DAV2_CHECKPOINT="$2"; shift 2 ;;
-        --dav2_depth_res)        DAV2_DEPTH_RES="$2"; shift 2 ;;
+        --dav2_input_size)       DAV2_INPUT_SIZE="$2"; shift 2 ;;
         # external
         --depth_path)            DEPTH_PATH="$2"; shift 2 ;;
         --invert_depth)          INVERT_DEPTH="$2"; shift 2 ;;
@@ -185,7 +186,7 @@ case "$DEPTH_MODEL" in
         echo "  dav2_size        = $DAV2_SIZE"
         echo "  dav2_backend     = $DAV2_BACKEND"
         if [ -n "$DAV2_CHECKPOINT" ]; then echo "  dav2_checkpoint  = $DAV2_CHECKPOINT"; fi
-        echo "  dav2_depth_res   = $DAV2_DEPTH_RES"
+        echo "  dav2_input_size  = $DAV2_INPUT_SIZE  (short side, 14-multiple)"
         echo "  temporal_sigma   = $TEMPORAL_SIGMA"
         ;;
     external)
@@ -244,7 +245,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
             --depth_res          "$DEPTH_RES" \
             --dav2_size          "$DAV2_SIZE" \
             --dav2_backend       "$DAV2_BACKEND" \
-            --dav2_depth_res     "$DAV2_DEPTH_RES" \
+            --dav2_input_size    "$DAV2_INPUT_SIZE" \
             --invert_depth       "$INVERT_DEPTH" \
             --temporal_sigma     "$TEMPORAL_SIGMA" \
             --max_disp           "$MAX_DISP" \
