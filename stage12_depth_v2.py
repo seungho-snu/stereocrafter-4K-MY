@@ -249,6 +249,20 @@ def main(
     os.makedirs(save_dir, exist_ok=True)
     stem = Path(input_video).stem
 
+    # Fail-fast: --input_video must point to an existing regular file. Without
+    # this guard, a directory would propagate down to decord.VideoReader and
+    # produce a confusing 'ERROR opening: <path>, Is a directory'.
+    if not os.path.exists(input_video):
+        raise FileNotFoundError(f"--input_video does not exist: {input_video}")
+    if os.path.isdir(input_video):
+        raise IsADirectoryError(
+            f"--input_video is a directory, not a video file: {input_video}\n"
+            f"  stage12_depth_v2.py expects a single video file path. For folders "
+            f"use batch_hires_fusion.sh instead."
+        )
+    if not os.path.isfile(input_video):
+        raise ValueError(f"--input_video is not a regular file: {input_video}")
+
     # Build the v2 suffix that includes depth-model identity
     suffix = build_param_suffix_v2(
         depth_model=depth_model,

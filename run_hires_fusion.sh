@@ -79,6 +79,24 @@ fi
 
 INPUT="$1"; shift
 
+# Fail-fast guards: catch the most common misuse before it bubbles down to
+# decord and produces a confusing low-level "Is a directory" error.
+if [ ! -e "$INPUT" ]; then
+    echo "[ERROR] input does not exist: $INPUT" >&2
+    exit 1
+fi
+if [ -d "$INPUT" ]; then
+    echo "[ERROR] input is a directory, not a video file: $INPUT" >&2
+    echo "        run_hires_fusion.sh expects a single video file." >&2
+    echo "        For folder batch processing use:" >&2
+    echo "          bash batch_hires_fusion.sh \"$INPUT\" [options]" >&2
+    exit 1
+fi
+if [ ! -f "$INPUT" ]; then
+    echo "[ERROR] input is not a regular file: $INPUT" >&2
+    exit 1
+fi
+
 # Defaults
 SAVE_DIR="./outputs_hires_fusion"
 

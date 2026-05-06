@@ -130,9 +130,22 @@ for p in list_videos_in_folder('$INPUT_FOLDER'):
 
 N=${#VIDEOS[@]}
 if [ "$N" -eq 0 ]; then
-    echo "[ERROR] no videos found in $INPUT_FOLDER"
+    echo "[ERROR] no videos found in $INPUT_FOLDER" >&2
+    echo "        Expected files with extensions: .mp4 .mov .avi .mkv .m4v .webm" >&2
+    echo "        Are videos in a subdirectory? batch_hires_fusion.sh is non-recursive." >&2
     exit 1
 fi
+
+# Sanity check every video path before we start hours of GPU work. Catches
+# weird cases (broken symlinks, dirs masquerading as videos, encoding glitches
+# in filenames) before decord crashes mid-batch with a low-level error.
+for v in "${VIDEOS[@]}"; do
+    if [ ! -f "$v" ]; then
+        echo "[ERROR] video list contains a non-file entry: $v" >&2
+        echo "        This is unexpected -- list_videos_in_folder should have filtered it." >&2
+        exit 1
+    fi
+done
 
 echo "batch_hires_fusion:"
 echo "  folder           = $INPUT_FOLDER"
