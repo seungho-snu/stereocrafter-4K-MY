@@ -15,20 +15,52 @@
 #
 # Options (all optional):
 #   --save_dir PATH
+#
+#   ---- Depth-model dispatch (NEW) -----------------------------------------
+#   --depth_model NAME       depthcrafter (default) | dav2 | external
+#                            When non-default, Stage 1-2 uses stage12_depth_v2.py
+#                            and outputs carry an extra _dm{name} suffix bit so
+#                            different depth backends do not clobber each other.
+#                            Stage 3 / Stage 4-6 receive matching --depth_model
+#                            so they find the same files.
+#
+#   ---- DepthCrafter-only --------------------------------------------------
 #   --depth_res N            (default: 1920; try 1280 if OOM)
+#
+#   ---- DAv2-only ----------------------------------------------------------
+#   --dav2_size NAME         small | base | large (default) | giant
+#   --dav2_backend NAME      native (default; needs submodule + .pth in weights/)
+#                            | hf  (HuggingFace transformers, no submodule)
+#   --dav2_checkpoint PATH   override default weights path
+#                            (default: weights/depth_anything_v2_<enc>.pth)
+#   --dav2_depth_res N       (default 1024; ViT input long-side)
+#
+#   ---- External-only ------------------------------------------------------
+#   --depth_path PATH        .npz (key='depth') or directory of .npy / .png
+#   --invert_depth BOOL      True if source uses metric depth (meters)
+#
+#   ---- Per-frame quality knob (DAv2 / external) ---------------------------
+#   --temporal_sigma N       Gaussian smoothing sigma along the time axis
+#                            (default 0.0; recommend 1.5 for dav2)
+#
+#   ---- Splat / dilation ---------------------------------------------------
 #   --max_disp N             (default: 20.0)
 #   --tile_num N             (default: 2)
 #   --upscale_method NAME    (bicubic / lanczos / bilinear)
 #   --depth_dilate_size N    (4K depth max-filter kernel; 0 = off, try 5/7/11)
-#   --debug_dilation BOOL    (if True AND mask_dilate_size>0, save pre-dilation
+#   --debug_dilation BOOL    (if True AND depth_dilate_size>0, save pre-dilation
 #                             depth_vis/warped/mask + 2x3 comparison grid)
-#   --mask_dilate_size N          (feather: default 5)
+#
+#   ---- Fusion (Stage 4-6) -------------------------------------------------
+#   --mask_dilate_size N           (feather: default 5)
 #   --blur_ksize N           (feather: default 21)
 #   --blur_sigma N           (feather: default 7.0)
 #   --soft_mask_dilate_size N (fusion-weight max-filter, applied AFTER blur;
 #                              0 = off, try 11/21/41 at 4K)
 #   --debug_fusion BOOL      (if True AND soft_mask_dilate_size>0, save
 #                             pre/post weight + fused videos and 2x2 grid)
+#
+#   ---- Misc ---------------------------------------------------------------
 #   --full_param_names BOOL  (if True, encode ALL params (incl. defaults)
 #                             into output filenames so they self-document.
 #                             Default False = clean names; cached files
@@ -48,17 +80,41 @@ INPUT="$1"; shift
 
 # Defaults
 SAVE_DIR="./outputs_hires_fusion"
+
+# Depth-model dispatch
+DEPTH_MODEL="depthcrafter"
+
+# DepthCrafter
 DEPTH_RES=1920
+
+# DAv2
+DAV2_SIZE="large"
+DAV2_BACKEND="native"
+DAV2_CHECKPOINT=""
+DAV2_DEPTH_RES=1024
+
+# External
+DEPTH_PATH=""
+INVERT_DEPTH=False
+
+# Per-frame quality
+TEMPORAL_SIGMA=0.0
+
+# Splat
 MAX_DISP=20.0
 TILE_NUM=2
 UPSCALE="bicubic"
 DEPTH_DILATE=0
 DEBUG_DILATION=False
+
+# Fusion
 DILATE=5
 BLUR_K=21
 BLUR_S=7.0
 SD=0
 DEBUG_FUSION=False
+
+# Misc
 FULL_NAMES=False
 PROC_LEN=-1
 ONLY_STAGE=0
@@ -69,32 +125,75 @@ STEREOCRAFTER="./weights/StereoCrafter"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --save_dir)            SAVE_DIR="$2"; shift 2 ;;
-        --depth_res)           DEPTH_RES="$2"; shift 2 ;;
-        --max_disp)            MAX_DISP="$2"; shift 2 ;;
-        --tile_num)            TILE_NUM="$2"; shift 2 ;;
-        --upscale_method)      UPSCALE="$2"; shift 2 ;;
-        --depth_dilate_size)   DEPTH_DILATE="$2"; shift 2 ;;
-        --debug_dilation)      DEBUG_DILATION="$2"; shift 2 ;;
-        --mask_dilate_size)         DILATE="$2"; shift 2 ;;
-        --blur_ksize)          BLUR_K="$2"; shift 2 ;;
-        --blur_sigma)          BLUR_S="$2"; shift 2 ;;
+        --save_dir)              SAVE_DIR="$2"; shift 2 ;;
+        # depth dispatch
+        --depth_model)           DEPTH_MODEL="$2"; shift 2 ;;
+        # depthcrafter
+        --depth_res)             DEPTH_RES="$2"; shift 2 ;;
+        # dav2
+        --dav2_size)             DAV2_SIZE="$2"; shift 2 ;;
+        --dav2_backend)          DAV2_BACKEND="$2"; shift 2 ;;
+        --dav2_checkpoint)       DAV2_CHECKPOINT="$2"; shift 2 ;;
+        --dav2_depth_res)        DAV2_DEPTH_RES="$2"; shift 2 ;;
+        # external
+        --depth_path)            DEPTH_PATH="$2"; shift 2 ;;
+        --invert_depth)          INVERT_DEPTH="$2"; shift 2 ;;
+        # per-frame quality
+        --temporal_sigma)        TEMPORAL_SIGMA="$2"; shift 2 ;;
+        # splat
+        --max_disp)              MAX_DISP="$2"; shift 2 ;;
+        --tile_num)              TILE_NUM="$2"; shift 2 ;;
+        --upscale_method)        UPSCALE="$2"; shift 2 ;;
+        --depth_dilate_size)     DEPTH_DILATE="$2"; shift 2 ;;
+        --debug_dilation)        DEBUG_DILATION="$2"; shift 2 ;;
+        # fusion
+        --mask_dilate_size)      DILATE="$2"; shift 2 ;;
+        --blur_ksize)            BLUR_K="$2"; shift 2 ;;
+        --blur_sigma)            BLUR_S="$2"; shift 2 ;;
         --soft_mask_dilate_size) SD="$2"; shift 2 ;;
-        --debug_fusion)        DEBUG_FUSION="$2"; shift 2 ;;
-        --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
-        --process_length)      PROC_LEN="$2"; shift 2 ;;
-        --only_stage)          ONLY_STAGE="$2"; shift 2 ;;
-        --pre_trained_path)    PRE_TRAINED="$2"; shift 2 ;;
-        --depthcrafter_path)   DEPTHCRAFTER="$2"; shift 2 ;;
-        --stereocrafter_path)  STEREOCRAFTER="$2"; shift 2 ;;
+        --debug_fusion)          DEBUG_FUSION="$2"; shift 2 ;;
+        # misc
+        --full_param_names)      FULL_NAMES="$2"; shift 2 ;;
+        --process_length)        PROC_LEN="$2"; shift 2 ;;
+        --only_stage)            ONLY_STAGE="$2"; shift 2 ;;
+        --pre_trained_path)      PRE_TRAINED="$2"; shift 2 ;;
+        --depthcrafter_path)     DEPTHCRAFTER="$2"; shift 2 ;;
+        --stereocrafter_path)    STEREOCRAFTER="$2"; shift 2 ;;
         *) echo "[ERROR] unknown option: $1"; exit 1 ;;
     esac
 done
 
+# Pick stage12 entrypoint based on depth_model.
+# - depthcrafter (default): stage12_depth_splat.py (frozen original) for
+#   bit-equal compatibility with existing cached outputs.
+# - dav2 / external: stage12_depth_v2.py dispatcher.
+if [ "$DEPTH_MODEL" = "depthcrafter" ]; then
+    STAGE12_SCRIPT="stage12_depth_splat.py"
+else
+    STAGE12_SCRIPT="stage12_depth_v2.py"
+fi
+
 echo "run_hires_fusion:"
 echo "  input            = $INPUT"
 echo "  save_dir         = $SAVE_DIR"
-echo "  depth_res        = $DEPTH_RES"
+echo "  depth_model      = $DEPTH_MODEL  (stage12 entry: $STAGE12_SCRIPT)"
+case "$DEPTH_MODEL" in
+    depthcrafter)
+        echo "  depth_res        = $DEPTH_RES"
+        ;;
+    dav2)
+        echo "  dav2_size        = $DAV2_SIZE"
+        echo "  dav2_backend     = $DAV2_BACKEND"
+        if [ -n "$DAV2_CHECKPOINT" ]; then echo "  dav2_checkpoint  = $DAV2_CHECKPOINT"; fi
+        echo "  dav2_depth_res   = $DAV2_DEPTH_RES"
+        echo "  temporal_sigma   = $TEMPORAL_SIGMA"
+        ;;
+    external)
+        echo "  depth_path       = $DEPTH_PATH"
+        echo "  invert_depth     = $INVERT_DEPTH"
+        echo "  temporal_sigma   = $TEMPORAL_SIGMA"
+        ;;
+esac
 echo "  max_disp         = $MAX_DISP"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
@@ -110,23 +209,67 @@ if [ "$ONLY_STAGE" != "0" ]; then
 fi
 echo ""
 
-# ---- Stage 1-2: DepthCrafter + 4K splat ----
+# ---- Stage 1-2: depth + 4K splat ----
 if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
-    echo "=== Stage 1-2: DepthCrafter + 4K splat ==="
-    python stage12_depth_splat.py \
-        --input_video        "$INPUT" \
-        --save_dir           "$SAVE_DIR" \
-        --depth_res          "$DEPTH_RES" \
-        --max_disp           "$MAX_DISP" \
-        --upscale_method     "$UPSCALE" \
-        --tile_num           "$TILE_NUM" \
-        --depth_dilate_size  "$DEPTH_DILATE" \
-        --debug_dilation     "$DEBUG_DILATION" \
-        --full_param_names   "$FULL_NAMES" \
-        --process_length     "$PROC_LEN" \
-        --pre_trained_path   "$PRE_TRAINED" \
-        --depthcrafter_path  "$DEPTHCRAFTER"
+    echo "=== Stage 1-2: depth ($DEPTH_MODEL) + 4K splat ==="
+
+    if [ "$DEPTH_MODEL" = "depthcrafter" ]; then
+        # Original frozen entrypoint -- no v2 args
+        python "$STAGE12_SCRIPT" \
+            --input_video        "$INPUT" \
+            --save_dir           "$SAVE_DIR" \
+            --depth_res          "$DEPTH_RES" \
+            --max_disp           "$MAX_DISP" \
+            --upscale_method     "$UPSCALE" \
+            --tile_num           "$TILE_NUM" \
+            --depth_dilate_size  "$DEPTH_DILATE" \
+            --debug_dilation     "$DEBUG_DILATION" \
+            --full_param_names   "$FULL_NAMES" \
+            --process_length     "$PROC_LEN" \
+            --pre_trained_path   "$PRE_TRAINED" \
+            --depthcrafter_path  "$DEPTHCRAFTER"
+    else
+        # v2 dispatcher path
+        EXTRA_ARGS=()
+        if [ -n "$DAV2_CHECKPOINT" ]; then
+            EXTRA_ARGS+=(--dav2_checkpoint "$DAV2_CHECKPOINT")
+        fi
+        if [ -n "$DEPTH_PATH" ]; then
+            EXTRA_ARGS+=(--depth_path "$DEPTH_PATH")
+        fi
+        python "$STAGE12_SCRIPT" \
+            --input_video        "$INPUT" \
+            --save_dir           "$SAVE_DIR" \
+            --depth_model        "$DEPTH_MODEL" \
+            --depth_res          "$DEPTH_RES" \
+            --dav2_size          "$DAV2_SIZE" \
+            --dav2_backend       "$DAV2_BACKEND" \
+            --dav2_depth_res     "$DAV2_DEPTH_RES" \
+            --invert_depth       "$INVERT_DEPTH" \
+            --temporal_sigma     "$TEMPORAL_SIGMA" \
+            --max_disp           "$MAX_DISP" \
+            --upscale_method     "$UPSCALE" \
+            --tile_num           "$TILE_NUM" \
+            --depth_dilate_size  "$DEPTH_DILATE" \
+            --debug_dilation     "$DEBUG_DILATION" \
+            --full_param_names   "$FULL_NAMES" \
+            --process_length     "$PROC_LEN" \
+            --pre_trained_path   "$PRE_TRAINED" \
+            --depthcrafter_path  "$DEPTHCRAFTER" \
+            "${EXTRA_ARGS[@]}"
+    fi
     echo ""
+fi
+
+# Common args for stage 3 / stage 4-6 to find matching upstream files.
+# When DEPTH_MODEL=depthcrafter, these args produce a byte-identical suffix
+# to the legacy build_param_suffix output, so cached files are reused.
+COMMON_DM_ARGS=(
+    --depth_model "$DEPTH_MODEL"
+    --dav2_size   "$DAV2_SIZE"
+)
+if [ -n "$DEPTH_PATH" ]; then
+    COMMON_DM_ARGS+=(--depth_path "$DEPTH_PATH")
 fi
 
 # ---- Stage 3: Grid + StereoCrafter Stage 2 ----
@@ -142,7 +285,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "3" ]; then
         --depth_dilate_size   "$DEPTH_DILATE" \
         --full_param_names    "$FULL_NAMES" \
         --pre_trained_path    "$PRE_TRAINED" \
-        --stereocrafter_path  "$STEREOCRAFTER"
+        --stereocrafter_path  "$STEREOCRAFTER" \
+        "${COMMON_DM_ARGS[@]}"
     echo ""
 fi
 
@@ -162,8 +306,9 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --blur_sigma       "$BLUR_S" \
         --soft_mask_dilate_size "$SD" \
         --debug_fusion     "$DEBUG_FUSION" \
-        --full_param_names "$FULL_NAMES"
+        --full_param_names "$FULL_NAMES" \
+        "${COMMON_DM_ARGS[@]}"
     echo ""
 fi
 
-echo "[run_hires_fusion] DONE: $INPUT"
+echo "[run_hires_fusion] DONE: $INPUT  (depth_model=$DEPTH_MODEL)"
