@@ -33,7 +33,7 @@ import cv2
 from fire import Fire
 
 from hires_utils import (
-    build_param_suffix, stage_paths, INTERP_MAP,
+    build_param_suffix, build_param_suffix_v2, stage_paths, INTERP_MAP,
     read_video, write_video_ffmpeg, read_meta,
 )
 from fusion import fuse_video, feather_mask
@@ -227,6 +227,12 @@ def main(
     debug_fusion: bool = False,
     full_param_names: bool = False,
     skip_existing: bool = True,
+    # ---- v2 additions: depth-model identity for suffix matching ----
+    # When defaults (depth_model='depthcrafter'), suffix is byte-equal to the
+    # legacy build_param_suffix output, so existing pipelines keep working.
+    depth_model: str = "depthcrafter",
+    dav2_size: str = "large",
+    depth_path: str = None,
 ):
     input_video = str(input_video)
     save_dir = str(save_dir)
@@ -237,13 +243,19 @@ def main(
     # vs stage 4-6 outputs (all fusion params including feather + sd included).
     # When all feather params are at defaults and sd=0, both suffixes match
     # the pre-feature behavior.
-    suffix_upstream = build_param_suffix(
+    suffix_upstream = build_param_suffix_v2(
+        depth_model=depth_model,
+        dav2_size=dav2_size,
+        depth_path=depth_path,
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
         full=full_param_names, include_fusion=False,
     )
-    suffix_456 = build_param_suffix(
+    suffix_456 = build_param_suffix_v2(
+        depth_model=depth_model,
+        dav2_size=dav2_size,
+        depth_path=depth_path,
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,

@@ -33,7 +33,7 @@ import cv2
 from fire import Fire
 
 from hires_utils import (
-    build_param_suffix, stage_paths,
+    build_param_suffix, build_param_suffix_v2, stage_paths,
     read_video, write_video_ffmpeg, read_meta,
 )
 
@@ -147,11 +147,20 @@ def main(
     pre_trained_path: str = "./weights/stable-video-diffusion-img2vid-xt-1-1",
     stereocrafter_path: str = "./weights/StereoCrafter",
     skip_existing: bool = True,
+    # ---- v2 additions: depth-model identity for suffix matching ----
+    # When defaults (depth_model='depthcrafter'), suffix is byte-equal to the
+    # legacy build_param_suffix output, so existing pipelines keep working.
+    depth_model: str = "depthcrafter",
+    dav2_size: str = "large",
+    depth_path: str = None,
 ):
     input_video = str(input_video)
     save_dir = str(save_dir)
     stem = Path(input_video).stem
-    suffix = build_param_suffix(
+    suffix = build_param_suffix_v2(
+        depth_model=depth_model,
+        dav2_size=dav2_size,
+        depth_path=depth_path,
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
