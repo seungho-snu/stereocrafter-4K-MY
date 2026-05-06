@@ -90,6 +90,84 @@ def build_param_suffix(
 
 
 # =============================================================================
+# v2 suffix encoding with depth-model identity
+# =============================================================================
+def _depth_model_bit(
+    depth_model: str = "depthcrafter",
+    dav2_size: str = "large",
+    depth_path: str | None = None,
+) -> str:
+    """Build the dm-bit fragment for the v2 suffix.
+
+    Returns a SHORT identifier encoding which depth source is being used.
+    For depthcrafter (default), returns empty string -- so legacy filenames
+    are unchanged when only DepthCrafter is used.
+
+    Encoding:
+        depthcrafter           -> ""               (default, empty)
+        dav2 size=large        -> "dmdav2l"
+        dav2 size=giant        -> "dmdav2g"
+        external path=foo.npz  -> "dmext_foo"
+        external path=foo_dir/ -> "dmext_foo"      (basename of dir)
+    """
+    if depth_model == "depthcrafter":
+        return ""
+    if depth_model == "dav2":
+        # one-char abbreviation: small=s, base=b, large=l, giant=g
+        c = (dav2_size or "large")[0].lower()
+        if c not in ("s", "b", "l", "g"):
+            c = "l"
+        return f"dmdav2{c}"
+    if depth_model == "external":
+        if depth_path:
+            from pathlib import Path
+            stem = Path(depth_path.rstrip(os.sep)).stem
+            # sanitize: keep [A-Za-z0-9_-]; everything else -> _
+            stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_"
+                           for ch in stem)
+            stem = stem[:24]  # keep filenames bounded
+            return f"dmext_{stem}" if stem else "dmext"
+        return "dmext"
+    raise ValueError(f"Unknown depth_model: {depth_model!r}")
+
+
+def build_param_suffix_v2(
+    *,
+    depth_model: str = "depthcrafter",
+    dav2_size: str = "large",
+    depth_path: str | None = None,
+    **kwargs,
+) -> str:
+    """v2 suffix that prepends a `_dm{name}` bit to identify the depth source.
+
+    Wraps `build_param_suffix(**kwargs)` so all existing param encoding is
+    preserved. When depth_model='depthcrafter' (the default), the dm-bit
+    is empty and the result is byte-identical to `build_param_suffix(**kwargs)`,
+    keeping pre-feature filenames stable.
+
+    The dm-bit is always placed first (right after the leading underscore) so
+    files group naturally when listed:
+        camel_stage2_4k_warped_dmdav2l_md10_dr1024.mp4
+
+    Example:
+        build_param_suffix_v2(depth_model='dav2', dav2_size='large') -> '_dmdav2l'
+        build_param_suffix_v2(depth_model='dav2', dav2_size='large', max_disp=10.0)
+            -> '_dmdav2l_md10'
+        build_param_suffix_v2(depth_model='external', depth_path='./marigold.npz')
+            -> '_dmext_marigold'
+    """
+    base = build_param_suffix(**kwargs)
+    dm = _depth_model_bit(depth_model=depth_model, dav2_size=dav2_size,
+                          depth_path=depth_path)
+    if not dm:
+        return base
+    if base:
+        # base already starts with "_"; insert dm right after it
+        return f"_{dm}{base}"
+    return f"_{dm}"
+
+
+# =============================================================================
 # Deterministic paths for all stage outputs
 # =============================================================================
 def stage_paths(save_dir: str, stem: str, suffix: str, suffix_456: str | None = None) -> dict:
