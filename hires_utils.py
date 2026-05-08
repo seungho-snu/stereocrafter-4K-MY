@@ -235,14 +235,60 @@ def stage_paths(save_dir: str, stem: str, suffix: str, suffix_456: str | None = 
 # =============================================================================
 # Video I/O — ffmpeg-based to avoid OpenCV mp4v 4K incompatibility with decord
 # =============================================================================
+def _read_frames_pyav(path: str, process_length: int = -1,
+                      width: int | None = None, height: int | None = None
+                      ) -> tuple[np.ndarray, float, int, int]:
+    """PyAV-based decoder used as fallback when decord cannot handle the codec
+    (notably AV1, which decord PyPI wheels lack a decoder for). Returns
+    (frames_uint8_rgb (N,H,W,3), fps, original_h, original_w).
+
+    If `width`/`height` are given, frames are resized post-decode with cv2 so
+    the caller can avoid accumulating native-resolution arrays. (decord's
+    VideoReader(width=, height=) trick has no PyAV equivalent — decode happens
+    at native resolution, then cv2.resize.)
+    """
+    import av
+    import cv2
+    container = av.open(path)
+    try:
+        stream = container.streams.video[0]
+        fps = float(stream.average_rate)
+        oh, ow = stream.height, stream.width
+        frames = []
+        for i, frame in enumerate(container.decode(video=0)):
+            if process_length > 0 and i >= process_length:
+                break
+            arr = frame.to_ndarray(format="rgb24")  # (H, W, 3) uint8
+            if width is not None and (arr.shape[1] != width or arr.shape[0] != height):
+                arr = cv2.resize(arr, (width, height), interpolation=cv2.INTER_AREA)
+            frames.append(arr)
+    finally:
+        container.close()
+    if not frames:
+        raise RuntimeError(f"PyAV decoded zero frames from {path}")
+    return np.stack(frames), fps, oh, ow
+
+
 def read_video(path: str, process_length: int = -1) -> tuple[np.ndarray, float]:
-    """Read the entire video to (N, H, W, 3) uint8 RGB. Returns (frames, fps)."""
-    from decord import VideoReader, cpu
-    vr = VideoReader(path, ctx=cpu(0))
-    fps = float(vr.get_avg_fps())
-    n = len(vr) if process_length < 0 else min(process_length, len(vr))
-    frames = vr.get_batch(list(range(n))).asnumpy()
-    return frames, fps
+    """Read the entire video to (N, H, W, 3) uint8 RGB. Returns (frames, fps).
+
+    Tries decord first (fast path for H.264/H.265). Falls back to PyAV when
+    decord raises — this covers AV1 inputs, since decord PyPI wheels do not
+    bundle an AV1 decoder and fail with `DECORDError: cannot find video stream
+    with wanted index: -1`.
+    """
+    try:
+        from decord import VideoReader, cpu
+        vr = VideoReader(path, ctx=cpu(0))
+        fps = float(vr.get_avg_fps())
+        n = len(vr) if process_length < 0 else min(process_length, len(vr))
+        frames = vr.get_batch(list(range(n))).asnumpy()
+        return frames, fps
+    except Exception as e:
+        print(f"[read_video] decord failed ({type(e).__name__}: {str(e)[:120]}); "
+              f"PyAV fallback for {path}")
+        frames, fps, _oh, _ow = _read_frames_pyav(path, process_length=process_length)
+        return frames, fps
 
 
 def write_video_ffmpeg(path: str, frames: np.ndarray, fps: float, crf: int = 16) -> None:

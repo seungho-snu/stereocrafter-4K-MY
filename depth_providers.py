@@ -295,22 +295,45 @@ class DepthAnythingV2Provider(DepthProvider):
 
     # -------- inference --------
     def get_depth(self, input_video, target_h, target_w, process_length=-1):
-        from decord import VideoReader, cpu
         import cv2
 
-        vid = VideoReader(input_video, ctx=cpu(0))
-        oh, ow = vid.get_batch([0]).shape[1:3]
-        fps = float(vid.get_avg_fps())
         # Short-side scaling, mirroring DAv2's official `image2tensor` Resize
         # (resize_method='lower_bound'): short side becomes input_size, long
         # side scales proportionally. Both then snapped to multiples of 14
         # (ViT patch size).
-        scale = self.input_size / min(oh, ow)
-        h = round(oh * scale / 14) * 14
-        w = round(ow * scale / 14) * 14
-        vid2 = VideoReader(input_video, ctx=cpu(0), width=w, height=h)
-        n = len(vid2) if process_length < 0 else min(process_length, len(vid2))
-        frames_np = vid2.get_batch(list(range(n))).asnumpy()  # (n, h, w, 3) uint8 RGB
+        #
+        # Try decord first (fast: in-decode resize via VideoReader(width=,
+        # height=)). Fall back to PyAV for codecs decord can't handle (AV1).
+        try:
+            from decord import VideoReader, cpu
+            vid = VideoReader(input_video, ctx=cpu(0))
+            oh, ow = vid.get_batch([0]).shape[1:3]
+            fps = float(vid.get_avg_fps())
+            scale = self.input_size / min(oh, ow)
+            h = round(oh * scale / 14) * 14
+            w = round(ow * scale / 14) * 14
+            vid2 = VideoReader(input_video, ctx=cpu(0), width=w, height=h)
+            n = len(vid2) if process_length < 0 else min(process_length, len(vid2))
+            frames_np = vid2.get_batch(list(range(n))).asnumpy()  # (n,h,w,3) uint8 RGB
+        except Exception as e:
+            print(f"[DAv2-{self.backend}] decord failed "
+                  f"({type(e).__name__}: {str(e)[:120]}); PyAV fallback")
+            from hires_utils import _read_frames_pyav
+            import av
+            # Probe original dims/fps without decoding the whole stream
+            _c = av.open(input_video)
+            try:
+                _s = _c.streams.video[0]
+                oh, ow = _s.height, _s.width
+                fps = float(_s.average_rate)
+            finally:
+                _c.close()
+            scale = self.input_size / min(oh, ow)
+            h = round(oh * scale / 14) * 14
+            w = round(ow * scale / 14) * 14
+            frames_np, _fps2, _, _ = _read_frames_pyav(
+                input_video, process_length=process_length, width=w, height=h)
+            n = frames_np.shape[0]
         short_in, long_in = min(oh, ow), max(oh, ow)
         short_out, long_out = min(h, w), max(h, w)
         print(f"[DAv2-{self.backend}] {oh}x{ow} (short={short_in}) "
