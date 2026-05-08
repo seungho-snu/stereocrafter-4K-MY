@@ -140,6 +140,8 @@ def main(
     save_dir: str = "./outputs_hires_fusion",
     depth_res: int = 1920,
     max_disp: float = 20.0,
+    zero_depth: float = 0.5,
+    scale_factor: float = 2.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
@@ -164,6 +166,7 @@ def main(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
+        zero_depth=zero_depth, scale_factor=scale_factor,
         full=full_param_names, include_fusion=False,
     )
     paths = stage_paths(save_dir, stem, suffix)

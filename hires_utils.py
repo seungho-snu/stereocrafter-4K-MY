@@ -30,6 +30,8 @@ def build_param_suffix(
     mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
+    zero_depth: float = 0.5,
+    scale_factor: float = 2.0,
     full: bool = False,
     include_fusion: bool = True,
 ) -> str:
@@ -59,6 +61,8 @@ def build_param_suffix(
         dr{N}  --depth_res
         up{xxx} --upscale_method (3-letter)
         tn{N}  --tile_num
+        zd{N}  --zero_depth (percent int; default 50 = original *2-1 mapping)
+        sf{N}  --scale_factor (default 2.0 reproduces original)
         dd{N}  --depth_dilate_size           (4K depth dilation)
         pd{N}  --mask_dilate_size            (pre-blur dilate)
         bk{N}  --blur_ksize
@@ -74,6 +78,12 @@ def build_param_suffix(
         bits.append(f"up{upscale_method[:3]}")
     if full or tile_num != 2:
         bits.append(f"tn{tile_num}")
+    if full or zero_depth != 0.5:
+        # encode as percent int (0.30 -> zd30, 0.45 -> zd45)
+        bits.append(f"zd{int(round(zero_depth * 100))}")
+    if full or scale_factor != 2.0:
+        sf = int(scale_factor) if float(scale_factor) == int(scale_factor) else scale_factor
+        bits.append(f"sf{sf}")
     if full or (depth_dilate_size and depth_dilate_size > 0):
         bits.append(f"dd{int(depth_dilate_size)}")
     if include_fusion:

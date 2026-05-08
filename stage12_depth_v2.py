@@ -116,7 +116,8 @@ class _ForwardWarpStereo(nn.Module):
         return res, occ
 
 
-def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4):
+def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4,
+                  zero_depth=0.5, scale_factor=2.0):
     N, H, W, _ = rgb_frames.shape
     warper = _ForwardWarpStereo().cuda()
     warped = np.empty_like(rgb_frames)
@@ -126,8 +127,8 @@ def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4):
         ims = torch.from_numpy(rgb_frames[i:j].astype(np.float32) / 255.0) \
                    .permute(0, 3, 1, 2).cuda()
         d = torch.from_numpy(depth_4k[i:j]).unsqueeze(1).float().cuda()
-        d = d * 2.0 - 1.0
-        d = d * max_disp
+        # Generalized depth-to-disparity mapping (legacy: (d*2-1)*max_disp)
+        d = (d - zero_depth) * scale_factor * max_disp
         with torch.no_grad():
             w_ims, occ = warper(ims, d)
         w_np = (w_ims.clamp(0, 1).cpu().permute(0, 2, 3, 1).numpy() * 255.0).astype(np.uint8)
@@ -235,6 +236,8 @@ def main(
 
     # ---- splat / suffix params ----
     max_disp: float = 20.0,
+    zero_depth: float = 0.5,
+    scale_factor: float = 2.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
@@ -271,6 +274,7 @@ def main(
         max_disp=max_disp, depth_res=depth_res,
         upscale_method=upscale_method, tile_num=tile_num,
         depth_dilate_size=depth_dilate_size,
+        zero_depth=zero_depth, scale_factor=scale_factor,
         full=full_param_names, include_fusion=False,
     )
     paths = stage_paths(save_dir, stem, suffix)
@@ -326,8 +330,11 @@ def main(
         del pre_vis_u8
         gc.collect()
 
-        print(f"[stage 2 debug] pre-dilation 4K splat (max_disp={max_disp})")
-        warped_pre, mask_pre = _run_splat_4k(rgb_4k, depth_4k, max_disp, splat_batch_size)
+        print(f"[stage 2 debug] pre-dilation 4K splat (max_disp={max_disp}, zero_depth={zero_depth}, scale_factor={scale_factor})")
+        warped_pre, mask_pre = _run_splat_4k(
+            rgb_4k, depth_4k, max_disp, splat_batch_size,
+            zero_depth=zero_depth, scale_factor=scale_factor,
+        )
         write_video_ffmpeg(paths["warped_pre"], warped_pre, fps)
         write_video_ffmpeg(paths["mask_pre"], np.stack([mask_pre]*3, axis=-1), fps)
         del warped_pre, mask_pre
@@ -345,9 +352,12 @@ def main(
     gc.collect()
 
     # ---- Stage 2: final 4K forward warp ----
-    print(f"[stage 2] 4K splat (max_disp={max_disp})"
+    print(f"[stage 2] 4K splat (max_disp={max_disp}, zero_depth={zero_depth}, scale_factor={scale_factor})"
           + (' [post-dilation]' if is_dilation_on else ''))
-    warped_4k, mask_4k = _run_splat_4k(rgb_4k, depth_4k, max_disp, splat_batch_size)
+    warped_4k, mask_4k = _run_splat_4k(
+        rgb_4k, depth_4k, max_disp, splat_batch_size,
+        zero_depth=zero_depth, scale_factor=scale_factor,
+    )
 
     write_video_ffmpeg(paths["warped"], warped_4k, fps)
     write_video_ffmpeg(paths["mask"], np.stack([mask_4k]*3, axis=-1), fps)
