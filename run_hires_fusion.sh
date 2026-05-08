@@ -46,6 +46,9 @@
 #
 #   ---- Splat / dilation ---------------------------------------------------
 #   --max_disp N             (default: 20.0)
+#   --zero_depth F           (default: 0.5  -- depth value mapped to disp=0,
+#                             lower = more pop-out / less push-back)
+#   --scale_factor F         (default: 2.0  -- depth-to-disp slope; 2.0 = legacy)
 #   --tile_num N             (default: 2)
 #   --upscale_method NAME    (bicubic / lanczos / bilinear)
 #   --depth_dilate_size N    (4K depth max-filter kernel; 0 = off, try 5/7/11)
@@ -121,6 +124,8 @@ TEMPORAL_SIGMA=0.0
 
 # Splat
 MAX_DISP=20.0
+ZERO_DEPTH=0.5
+SCALE_FACTOR=2.0
 TILE_NUM=2
 UPSCALE="bicubic"
 DEPTH_DILATE=0
@@ -161,6 +166,8 @@ while [ $# -gt 0 ]; do
         --temporal_sigma)        TEMPORAL_SIGMA="$2"; shift 2 ;;
         # splat
         --max_disp)              MAX_DISP="$2"; shift 2 ;;
+        --zero_depth)            ZERO_DEPTH="$2"; shift 2 ;;
+        --scale_factor)          SCALE_FACTOR="$2"; shift 2 ;;
         --tile_num)              TILE_NUM="$2"; shift 2 ;;
         --upscale_method)        UPSCALE="$2"; shift 2 ;;
         --depth_dilate_size)     DEPTH_DILATE="$2"; shift 2 ;;
@@ -214,6 +221,8 @@ case "$DEPTH_MODEL" in
         ;;
 esac
 echo "  max_disp         = $MAX_DISP"
+echo "  zero_depth       = $ZERO_DEPTH"
+echo "  scale_factor     = $SCALE_FACTOR"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
 echo "  depth_dilate     = $DEPTH_DILATE"
@@ -239,6 +248,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
             --save_dir           "$SAVE_DIR" \
             --depth_res          "$DEPTH_RES" \
             --max_disp           "$MAX_DISP" \
+            --zero_depth         "$ZERO_DEPTH" \
+            --scale_factor       "$SCALE_FACTOR" \
             --upscale_method     "$UPSCALE" \
             --tile_num           "$TILE_NUM" \
             --depth_dilate_size  "$DEPTH_DILATE" \
@@ -267,6 +278,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "12" ]; then
             --invert_depth       "$INVERT_DEPTH" \
             --temporal_sigma     "$TEMPORAL_SIGMA" \
             --max_disp           "$MAX_DISP" \
+            --zero_depth         "$ZERO_DEPTH" \
+            --scale_factor       "$SCALE_FACTOR" \
             --upscale_method     "$UPSCALE" \
             --tile_num           "$TILE_NUM" \
             --depth_dilate_size  "$DEPTH_DILATE" \
@@ -299,6 +312,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "3" ]; then
         --save_dir            "$SAVE_DIR" \
         --depth_res           "$DEPTH_RES" \
         --max_disp            "$MAX_DISP" \
+        --zero_depth          "$ZERO_DEPTH" \
+        --scale_factor        "$SCALE_FACTOR" \
         --upscale_method      "$UPSCALE" \
         --tile_num            "$TILE_NUM" \
         --depth_dilate_size   "$DEPTH_DILATE" \
@@ -317,6 +332,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --save_dir         "$SAVE_DIR" \
         --depth_res        "$DEPTH_RES" \
         --max_disp         "$MAX_DISP" \
+        --zero_depth       "$ZERO_DEPTH" \
+        --scale_factor     "$SCALE_FACTOR" \
         --upscale_method   "$UPSCALE" \
         --tile_num         "$TILE_NUM" \
         --depth_dilate_size "$DEPTH_DILATE" \

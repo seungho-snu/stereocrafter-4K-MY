@@ -59,6 +59,8 @@ fi
 SAVE_DIR="./outputs_hires_fusion"
 DEPTH_RES=1920
 MAX_DISP=20.0
+ZERO_DEPTH=0.5
+SCALE_FACTOR=2.0
 TILE_NUM=2
 UPSCALE="bicubic"
 DILATE=5
@@ -92,6 +94,8 @@ while [ $# -gt 0 ]; do
         --save_dir)            SAVE_DIR="$2"; shift 2 ;;
         --depth_res)           DEPTH_RES="$2"; shift 2 ;;
         --max_disp)            MAX_DISP="$2"; shift 2 ;;
+        --zero_depth)          ZERO_DEPTH="$2"; shift 2 ;;
+        --scale_factor)        SCALE_FACTOR="$2"; shift 2 ;;
         --tile_num)            TILE_NUM="$2"; shift 2 ;;
         --upscale_method)      UPSCALE="$2"; shift 2 ;;
         --mask_dilate_size)         DILATE="$2"; shift 2 ;;
@@ -153,6 +157,8 @@ echo "  videos           = $N"
 echo "  save_dir         = $SAVE_DIR"
 echo "  depth_res        = $DEPTH_RES"
 echo "  max_disp         = $MAX_DISP"
+echo "  zero_depth       = $ZERO_DEPTH"
+echo "  scale_factor     = $SCALE_FACTOR"
 echo "  tile_num         = $TILE_NUM"
 echo "  upscale_method   = $UPSCALE"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
@@ -191,6 +197,8 @@ build_common_args () {
         --save_dir            "$SAVE_DIR"
         --depth_res           "$DEPTH_RES"
         --max_disp            "$MAX_DISP"
+        --zero_depth          "$ZERO_DEPTH"
+        --scale_factor        "$SCALE_FACTOR"
         --tile_num            "$TILE_NUM"
         --upscale_method      "$UPSCALE"
         --mask_dilate_size    "$DILATE"
