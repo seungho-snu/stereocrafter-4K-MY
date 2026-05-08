@@ -296,6 +296,14 @@ def write_video_ffmpeg(path: str, frames: np.ndarray, fps: float, crf: int = 16)
     Write (N, H, W, 3) uint8 RGB to path using libx264 yuv420p via ffmpeg.
 
     Prefer over OpenCV's mp4v, which produces decord-incompatible files at 4K.
+
+    Color matrix is explicitly tagged BT.709 (standard for HD/4K) with limited
+    (TV) range. Without these tags, decoders fall back to size-based heuristics
+    and the same content can be decoded with different matrices in different
+    pipeline stages, producing visible color mismatch in fused outputs. The
+    rgb24 input plus -colorspace bt709 -color_range tv tells ffmpeg to convert
+    to YUV with the BT.709 matrix and tag the file accordingly, so any decoder
+    (decord, ffmpeg, OpenCV) reverses the conversion identically.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     N, H, W, _ = frames.shape
@@ -313,6 +321,14 @@ def write_video_ffmpeg(path: str, frames: np.ndarray, fps: float, crf: int = 16)
         "-s", f"{W}x{H}", "-r", str(fps),
         "-i", "-",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
+        # Explicit BT.709 color metadata: drives the rgb24 -> yuv420p matrix
+        # used at encode AND tags the output stream so decoders apply the
+        # same matrix in reverse. Limited (TV) range matches typical mp4
+        # workflows and what most hardware decoders assume by default.
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+        "-color_range", "tv",
         "-an", path,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
