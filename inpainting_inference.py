@@ -14,11 +14,6 @@ from diffusers import UNetSpatioTemporalConditionModel
 
 from pipelines.stereo_video_inpainting import StableVideoDiffusionInpaintingPipeline, tensor2vid
 
-# Use the same ffmpeg-based writer as every other stage so all pipeline
-# outputs share an identical libx264 yuv420p encode path. Avoids a subtle
-# color-matrix mismatch between mp4v (used here previously) and libx264.
-from hires_utils import write_video_ffmpeg
-
 
 def blend_h(a: torch.Tensor, b: torch.Tensor, overlap_size: int) -> torch.Tensor:
     weight_b = (torch.arange(overlap_size).view(1, 1, 1, -1) / overlap_size).to(
@@ -126,28 +121,21 @@ def spatial_tiled_process(
 
 
 def write_video_opencv(input_frames, fps, output_video_path):
-    """
-    Write (N, H, W, 3) uint8 RGB frames to mp4.
 
-    Patched (was: cv2.VideoWriter mp4v, BGR via slice [..., ::-1]).
-    Now delegates to hires_utils.write_video_ffmpeg, the same writer used by
-    every other stage in this pipeline (warped, mask, depthvis, fused, final).
+    num_frames = len(input_frames)
+    height, width, _ = input_frames[0].shape
 
-    Why: mp4v + OpenCV's implicit BGR->YUV conversion uses a different color
-    matrix / range from libx264's RGB->yuv420p path. When stage 4-6 reads
-    both this output (inpaint SBS) and the libx264-encoded warped output via
-    decord, the same nominal pix_fmt yuv420p ends up decoded with mismatched
-    color matrices, producing a visible color shift between splat and inpaint
-    regions in the fused result. Standardizing on a single writer eliminates
-    that mismatch and also gains better compression quality (CRF 16) over
-    mp4v's lossy default.
+    out = cv2.VideoWriter(
+        output_video_path, 
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps, 
+        (width, height)
+    )
 
-    The original [..., ::-1] BGR slicing inside the old loop is no longer
-    needed because write_video_ffmpeg accepts RGB directly.
-    """
-    # Ensure contiguous uint8 RGB; some callers pass non-contiguous slices.
-    arr = np.ascontiguousarray(input_frames, dtype=np.uint8)
-    write_video_ffmpeg(output_video_path, arr, fps)
+    for i in range(num_frames):
+        out.write(input_frames[i, :, :, ::-1])
+
+    out.release()
 
 
 

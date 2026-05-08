@@ -58,6 +58,21 @@ def _compose_halfwidth_sbs(left_4k: np.ndarray, right_4k: np.ndarray) -> np.ndar
     """
     Half-width SBS: each 4K view downsampled horizontally to W/2, concat side by side.
     Output has the same shape as a single 4K frame.
+
+    Uses cv2.INTER_AREA for the 4K -> half-width downsample. This matches the
+    interpolation used by stage 3 grid composition (`_compose_grid` in
+    stage3_grid_inpaint.py uses INTER_AREA), so the left view that lands in
+    this final SBS goes through the same chroma-handling path as the left
+    view in the stage 3 inpainting SBS. INTER_CUBIC was used here originally,
+    which produces a subtle color-tone difference (cooler / sharper) versus
+    INTER_AREA's averaging behavior, especially after libx264 + yuv420p chroma
+    subsampling round-trip. The user observed the inpaint SBS left having a
+    warm tint and the final SBS left having a cool tint -- mismatched
+    interpolation was the cause.
+
+    INTER_AREA is also the correct algorithm for downsampling regardless
+    (anti-aliasing); INTER_CUBIC is meant for up- or general resampling and
+    can introduce ringing on sharp downsamples.
     """
     assert left_4k.shape == right_4k.shape, (
         f"left {left_4k.shape} vs right {right_4k.shape}"
@@ -66,8 +81,8 @@ def _compose_halfwidth_sbs(left_4k: np.ndarray, right_4k: np.ndarray) -> np.ndar
     W_half = W // 2
     out = np.empty((N, H, W, 3), dtype=np.uint8)
     for t in range(N):
-        l_half = cv2.resize(left_4k[t],  (W_half, H), interpolation=cv2.INTER_CUBIC)
-        r_half = cv2.resize(right_4k[t], (W_half, H), interpolation=cv2.INTER_CUBIC)
+        l_half = cv2.resize(left_4k[t],  (W_half, H), interpolation=cv2.INTER_AREA)
+        r_half = cv2.resize(right_4k[t], (W_half, H), interpolation=cv2.INTER_AREA)
         out[t, :, :W_half] = l_half
         out[t, :, W_half:W] = r_half
     return out
