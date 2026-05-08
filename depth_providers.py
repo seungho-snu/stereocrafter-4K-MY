@@ -136,18 +136,40 @@ class DepthCrafterProvider(DepthProvider):
             DiffusersUNetSpatioTemporalConditionModelDepthCrafter,
         )
         from diffusers.training_utils import set_seed
-        from decord import VideoReader, cpu
 
-        vid = VideoReader(input_video, ctx=cpu(0))
-        oh, ow = vid.get_batch([0]).shape[1:3]
-        fps = float(vid.get_avg_fps())
-        scale = self.depth_res / max(oh, ow)
-        # DepthCrafter / SVD requires 64-multiple dims
-        h = round(oh * scale / 64) * 64
-        w = round(ow * scale / 64) * 64
-        vid2 = VideoReader(input_video, ctx=cpu(0), width=w, height=h)
-        n = len(vid2) if process_length < 0 else min(process_length, len(vid2))
-        frames = vid2.get_batch(list(range(n))).asnumpy().astype("float32") / 255.0
+        # Try decord (fast: in-decode resize via VideoReader(width=, height=)).
+        # Fall back to PyAV for codecs decord can't handle (AV1).
+        # DepthCrafter / SVD requires 64-multiple dims.
+        try:
+            from decord import VideoReader, cpu
+            vid = VideoReader(input_video, ctx=cpu(0))
+            oh, ow = vid.get_batch([0]).shape[1:3]
+            fps = float(vid.get_avg_fps())
+            scale = self.depth_res / max(oh, ow)
+            h = round(oh * scale / 64) * 64
+            w = round(ow * scale / 64) * 64
+            vid2 = VideoReader(input_video, ctx=cpu(0), width=w, height=h)
+            n = len(vid2) if process_length < 0 else min(process_length, len(vid2))
+            frames = vid2.get_batch(list(range(n))).asnumpy().astype("float32") / 255.0
+        except Exception as e:
+            print(f"[DepthCrafter] decord failed "
+                  f"({type(e).__name__}: {str(e)[:120]}); PyAV fallback")
+            from hires_utils import _read_frames_pyav
+            import av
+            _c = av.open(input_video)
+            try:
+                _s = _c.streams.video[0]
+                oh, ow = _s.height, _s.width
+                fps = float(_s.average_rate)
+            finally:
+                _c.close()
+            scale = self.depth_res / max(oh, ow)
+            h = round(oh * scale / 64) * 64
+            w = round(ow * scale / 64) * 64
+            frames_u8, _fps2, _, _ = _read_frames_pyav(
+                input_video, process_length=process_length, width=w, height=h)
+            frames = frames_u8.astype("float32") / 255.0
+            n = frames.shape[0]
         print(f"[DepthCrafter] {oh}x{ow} -> depth_res {h}x{w}, frames={n}")
 
         set_seed(42)
@@ -463,18 +485,39 @@ class ExternalDepthProvider(DepthProvider):
         )
 
     def get_depth(self, input_video, target_h, target_w, process_length=-1):
-        from decord import VideoReader, cpu
-
         depth_low = self._load_array()              # (N, h, w) float32
 
         # Sign convention: ensure inverse-depth (closer = larger)
         if self.invert:
             depth_low = depth_low.max() - depth_low
 
-        # Frame count alignment with input video
-        vr = VideoReader(input_video, ctx=cpu(0))
-        fps = float(vr.get_avg_fps())
-        n_video = len(vr)
+        # Probe video metadata (fps + frame count). Try decord first, fall back
+        # to PyAV for codecs decord can't handle (AV1). We don't need pixel
+        # data here — only fps and len() — so the PyAV path is metadata-only.
+        try:
+            from decord import VideoReader, cpu
+            vr = VideoReader(input_video, ctx=cpu(0))
+            fps = float(vr.get_avg_fps())
+            n_video = len(vr)
+        except Exception as e:
+            print(f"[external] decord failed "
+                  f"({type(e).__name__}: {str(e)[:120]}); PyAV fallback")
+            import av
+            _c = av.open(input_video)
+            try:
+                _s = _c.streams.video[0]
+                fps = float(_s.average_rate)
+                n_video = _s.frames
+                if not n_video:
+                    # Some containers (fragmented mp4 etc.) report 0 frames.
+                    # Derive from duration first; last resort, count packets.
+                    if _s.duration and _s.time_base:
+                        n_video = int(float(_s.duration * _s.time_base) * fps)
+                    else:
+                        n_video = sum(1 for _ in _c.demux(_s))
+            finally:
+                _c.close()
+
         n_depth = depth_low.shape[0]
 
         target_n = n_video if process_length < 0 else min(process_length, n_video)
