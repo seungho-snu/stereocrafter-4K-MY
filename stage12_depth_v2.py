@@ -117,7 +117,7 @@ class _ForwardWarpStereo(nn.Module):
 
 
 def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4,
-                  zero_depth=0.5, scale_factor=2.0):
+                  zero_depth=0.0, scale_factor=1.0):
     N, H, W, _ = rgb_frames.shape
     warper = _ForwardWarpStereo().cuda()
     warped = np.empty_like(rgb_frames)
@@ -236,8 +236,8 @@ def main(
 
     # ---- splat / suffix params ----
     max_disp: float = 20.0,
-    zero_depth: float = 0.5,
-    scale_factor: float = 2.0,
+    zero_depth: float = 0.0,
+    scale_factor: float = 1.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,

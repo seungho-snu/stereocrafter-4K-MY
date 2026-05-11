@@ -145,7 +145,7 @@ class _ForwardWarpStereo(nn.Module):
 
 
 def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4,
-                  zero_depth=0.5, scale_factor=2.0):
+                  zero_depth=0.0, scale_factor=1.0):
     N, H, W, _ = rgb_frames.shape
     warper = _ForwardWarpStereo().cuda()
 
@@ -157,12 +157,14 @@ def _run_splat_4k(rgb_frames, depth_4k, max_disp, batch_size=4,
         ims = torch.from_numpy(rgb_frames[i:j].astype(np.float32) / 255.0) \
                    .permute(0, 3, 1, 2).cuda()
         d = torch.from_numpy(depth_4k[i:j]).unsqueeze(1).float().cuda()
-        # Generalized depth-to-disparity mapping.
-        # Original (legacy): d = (d * 2 - 1) * max_disp
-        # Defaults zero_depth=0.5, scale_factor=2.0 reproduce the legacy line
-        # exactly (byte-equal output for cache reuse).
+        # Generalized depth-to-disparity mapping:
+        #     disp = (d - zero_depth) * scale_factor * max_disp
+        # Default zero_depth=0.0, scale_factor=1.0 = pure pop-out:
+        #     disp = d * max_disp,  range [0, max_disp]
+        # Legacy formula (d * 2 - 1) * max_disp requires explicit override:
+        #     --zero_depth 0.5 --scale_factor 2.0
         # zero_depth = depth value mapped to disp=0 (screen plane / convergence)
-        # scale_factor = depth-to-disp slope (legacy: 2.0)
+        # scale_factor = depth-to-disp slope multiplier
         d = (d - zero_depth) * scale_factor * max_disp
 
         with torch.no_grad():
@@ -288,8 +290,8 @@ def main(
     save_dir: str = "./outputs_hires_fusion",
     depth_res: int = 1920,
     max_disp: float = 20.0,
-    zero_depth: float = 0.5,
-    scale_factor: float = 2.0,
+    zero_depth: float = 0.0,
+    scale_factor: float = 1.0,
     upscale_method: str = "bicubic",
     tile_num: int = 2,
     depth_dilate_size: int = 0,
