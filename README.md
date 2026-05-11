@@ -379,6 +379,79 @@ Debug-only files (only when `--debug_dilation True` or `--debug_fusion True`):
 | `<stem>_stage5_fused_pre*.mp4` | Fused output using pre-soft-dilation weight |
 | `<stem>_stage5_fusion_debug_grid*.mp4` | 2×2 grid: pre/post soft-mask-dilation × {weight, fused} |
 
+### Depth-to-disparity mapping
+
+Stage 1-2 turns normalized depth into per-pixel horizontal disparity using:
+
+```
+disp = (d − zero_depth) × scale_factor × max_disp
+```
+
+where `d ∈ [0, 1]` is the depth video (closer = larger, after DepthCrafter / DAv2 normalization to the video's min/max). Three knobs:
+
+| Flag | Default | Role |
+|---|---|---|
+| `--max_disp` | `20.0` | Disparity scale in 4K pixels. At defaults, `d=0` (farthest) maps to `−max_disp` and `d=1` (closest) maps to `+max_disp`. |
+| `--zero_depth` | `0.5` | Depth value that maps to zero disparity (the screen / convergence plane). Lower = more pop-out (negative parallax) and less push-back (positive parallax). |
+| `--scale_factor` | `2.0` | Multiplicative gain on `(d − zero_depth)`. Default `2.0` reproduces the legacy `(d × 2 − 1) × max_disp` formula exactly. |
+
+**Defaults reproduce the legacy formula byte-equally**, so existing caches and downstream comparisons are unaffected. Override any of the three to change the mapping.
+
+#### Why `zero_depth` matters
+
+The fixed convergence at depth `0.5` (legacy hard-coded) places the screen plane at the midpoint of whatever depth range DepthCrafter happens to produce for a given video. For typical scenes where the depth histogram is skewed toward the far end (background dominates the frame), this leaves most pixels on the negative side and very few pixels reaching positive disparity — i.e., the scene appears mostly behind the screen with little pop-out, even at high `--max_disp`.
+
+Lowering `zero_depth` shifts the convergence plane forward in normalized depth, so a larger fraction of pixels lands on the positive (pop-out) side. Typical values:
+
+```bash
+# Legacy / symmetric mapping (no pop-out bias)
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.5     # = default
+
+# Gentle pop-out bias
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.4
+
+# Stronger pop-out bias (most foreground subjects pop out)
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.3
+
+# Aggressive — background pushed far back
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.25
+```
+
+A sweep across `0.5 → 0.4 → 0.3 → 0.25` produces files like:
+
+```
+video_final_sbs_halfwidth.mp4         # zero_depth=0.5 (default, no suffix)
+video_final_sbs_halfwidth_zd40.mp4
+video_final_sbs_halfwidth_zd30.mp4
+video_final_sbs_halfwidth_zd25.mp4
+```
+
+So all sweep results coexist in the same `--save_dir` without clobbering each other. The cost: Stage 1-2 (DepthCrafter + 4K splat) reruns for each `zero_depth` value because the warped right view is different. Stage 3 inpainting and Stage 4-6 fusion also rerun (their inputs change).
+
+#### `scale_factor` is functionally redundant with `max_disp`
+
+The formula factors as `(d − zero_depth) × (scale_factor × max_disp)`. Only the product matters for disparity output. These three commands produce **byte-identical disparity fields**:
+
+```bash
+bash run_hires_fusion.sh video.mp4 --max_disp 30 --scale_factor 2.0   # product = 60
+bash run_hires_fusion.sh video.mp4 --max_disp 20 --scale_factor 3.0   # product = 60
+bash run_hires_fusion.sh video.mp4 --max_disp 60 --scale_factor 1.0   # product = 60
+```
+
+…but their **filenames differ** (encoded as `_md30`, `_sf3`, `_md60_sf1` respectively), so the runs do not clobber each other on disk. In practice: pick `--max_disp` as your primary intensity knob and leave `--scale_factor` at its default. `--scale_factor` exists as a 2nd-order tuning lever for cases where you've shifted `--zero_depth` and want to independently rescale the spread without retouching `--max_disp`'s familiar semantics.
+
+#### Suffix encoding
+
+| Default | Emitted suffix |
+|---|---|
+| `--zero_depth 0.5` (default) | _(none)_ |
+| `--zero_depth 0.3` | `_zd30` |
+| `--zero_depth 0.25` | `_zd25` |
+| `--scale_factor 2.0` (default) | _(none)_ |
+| `--scale_factor 2.5` | `_sf2.5` |
+
+`zero_depth` is encoded as percent integer (`zd{round(zero_depth * 100)}`); `scale_factor` is encoded as int when whole, otherwise float. Combined: `--zero_depth 0.3 --scale_factor 2.5` → `_zd30_sf2.5`. Non-default values only — defaults yield empty suffix and reuse legacy filenames.
+
 ### The 4 dilation knobs
 
 There are 4 places where dilation can happen, each with a different role. Knowing which one to tune for which artifact is critical:
@@ -491,7 +564,9 @@ Step 3 는 ramp 의 모양 (기울기, 부드러움) 은 그대로 두고 **"100
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--depth_res N` | `1920` | DepthCrafter long-side. `1280` / `1024` for more memory headroom. |
-| `--max_disp N` | `20.0` | Horizontal disparity scale (in 4K pixels) |
+| `--max_disp N` | `20.0` | Horizontal disparity scale (in 4K pixels). With `zero_depth=0.5, scale_factor=2.0`, output disparity at near/far depths is `±max_disp`. |
+| `--zero_depth F` | `0.5` | Depth value mapped to zero disparity (screen plane). Lower = more pop-out (negative parallax) at the cost of less push-back. See [Depth-to-disparity mapping](#depth-to-disparity-mapping). |
+| `--scale_factor F` | `2.0` | Multiplicative gain on `(d − zero_depth)`. Default `2.0` reproduces the legacy `(d*2−1)*max_disp` formula exactly. Functionally redundant with `max_disp` (only their product matters) — leave at `2.0` unless you have a reason to override. |
 | `--upscale_method` | `bicubic` | 1920 → 4K upsample. `lanczos` is the main alternative. |
 | `--depth_dilate_size N` | `0` | Grayscale max-filter kernel applied to the 4K-upsampled depth. `0` = off. Try `5` / `7` / `11`. Even values are forced to the next odd number. |
 | `--debug_dilation BOOL` | `False` | When `True` AND `depth_dilate_size > 0`, save pre-dilation versions of depth_vis/warped/mask plus a 2×3 comparison grid mp4. Doubles the Stage 1-2 GPU time. |
@@ -538,6 +613,8 @@ Read that as: `max_disp=20, depth_res=1920, upscale=bicubic, tile_num=2, depth_d
 | `dmdav2{s\|b\|l\|g}` | `--depth_model dav2 --dav2_size ...` | Stage 1-2 (depth-source identity). Empty when `--depth_model depthcrafter` (default) so legacy filenames are preserved. |
 | `dmext_{stem}` | `--depth_model external --depth_path ...` | Stage 1-2. Stem is the basename of `--depth_path` (sanitized, max 24 chars). |
 | `md{N}` | `--max_disp` | Stage 1-2 |
+| `zd{N}` | `--zero_depth` | Stage 1-2. Encoded as percent int (`zd30` = 0.30). Omitted when default (0.5). |
+| `sf{N}` | `--scale_factor` | Stage 1-2. Omitted when default (2.0). |
 | `dr{N}` | `--depth_res` | Stage 1-2 |
 | `up{lan,bic,bil}` | `--upscale_method` | Stage 4-6 input |
 | `tn{N}` | `--tile_num` | Stage 3 |

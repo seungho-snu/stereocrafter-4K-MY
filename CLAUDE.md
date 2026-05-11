@@ -88,13 +88,15 @@ wanted index: -1` 에러.
 
 ### 5. 비기본 파라미터만 파일명 suffix에 인코딩
 `hires_utils.py::build_param_suffix()`. 기본값이면 빈 suffix → clean한 이름.
-스위프 시 clobber 방지. 현재 인코딩: `_md{disp}_dr{depth_res}_up{upscale[:3]}_tn{tile_num}`.
+스위프 시 clobber 방지. 현재 인코딩:
+`_md{disp}_dr{depth_res}_up{upscale[:3]}_tn{tile_num}_zd{zero_depth*100}_sf{scale_factor}_dd{depth_dilate}_pd{mask_dilate}_bk{blur_ksize}_bs{blur_sigma}_sd{soft_mask_dilate}`
 
 `build_param_suffix_v2(depth_model, dav2_size, depth_path, **kwargs)`는 위 함수를
 래핑하면서 `_dm{name}` bit을 맨 앞에 붙임 (depth-source identity). `depth_model
 ='depthcrafter'`(default)일 때 dm-bit이 비어 있어 결과 suffix가 legacy 출력과
 byte-equal — 기존 캐시 그대로 재사용. **기존 `build_param_suffix` 시그니처는
-변경 금지** (3d-photo-4K가 복사해서 사용 중).
+변경 금지** (3d-photo-4K가 복사해서 사용 중) — 새 파라미터 추가 시 반드시
+keyword-only로 default 갖고 들어가야 함 (zd/sf가 이 패턴의 reference example).
 
 ## 환경 설정 (슈퍼컴 `.venv` 기준)
 
@@ -138,6 +140,34 @@ batch_inference.py
 batch_run.sh
 ```
 
+## Depth-to-disparity mapping (Stage 1-2)
+
+`stage12_depth_splat.py::_run_splat_4k()` 와 `stage12_depth_v2.py::_run_splat_4k()`
+에서 normalized depth → 4K disparity 매핑:
+
+```
+disp = (d − zero_depth) × scale_factor × max_disp
+```
+
+`zero_depth=0.5, scale_factor=2.0` (default) 일 때 legacy `(d * 2 - 1) * max_disp`
+공식과 **수치적 byte-equal**. 따라서 기존 캐시 모두 재사용. 변경 시 suffix가
+`_zd{N}_sf{N}` 식으로 붙어 새 파일로 분리됨.
+
+세 파라미터의 역할:
+- `max_disp`: legacy 시맨틱의 disparity scale knob (4K 픽셀 단위).
+- `zero_depth`: convergence plane (disp=0이 되는 depth value). 낮추면 pop-out↑,
+  push-back↓. monocular depth가 영상마다 분포가 다르기 때문에 필요한 knob.
+- `scale_factor`: `(d − zero_depth)`에 곱하는 게인. `max_disp`와 곱셈으로
+  redundant — disp 출력만 보면 `scale_factor × max_disp` product만 중요. 둘이
+  분리되어 있는 이유는 (1) legacy 시맨틱 보존 (max_disp가 cap 역할 유지), 
+  (2) suffix 인코딩이 분리되어 sweep 결과를 파일명으로 구분 가능, (3) zero_depth
+  옮긴 후 spread를 따로 미세조정하고 싶을 때를 위한 2차 knob.
+
+**민감도**: zero-plane convergence 조정 자체는 stereo SW 표준 기능 (well-known
+prior art) 이므로 공개 OK. monocular depth 분포 skew 보정이라는 motivation은
+patent 후보가 될 수 있는 saliency-based adaptive zero-plane 와 분리해서 다룰 것
+(adaptive 버전은 별도 작업으로 분리).
+
 ## 새 작업 시 주의
 
 ### 하면 됨
@@ -169,6 +199,19 @@ bash run_hires_fusion.sh video.mp4 --mask_dilate_size 7 --blur_sigma 10
 
 또는 `--only_stage 456` 으로 명시적 지정.
 
+### zero_depth sweep
+`zero_depth` 변경은 Stage 1-2 (warp)부터 다시 돌아야 함 (disparity field
+자체가 달라짐). suffix가 자동 분리되므로 같은 디렉토리에 공존:
+```bash
+for zd in 0.5 0.4 0.3 0.25; do
+  bash run_hires_fusion.sh video.mp4 --zero_depth $zd
+done
+# → outputs_hires_fusion/video_final_sbs_halfwidth.mp4         (zd=0.5)
+#   outputs_hires_fusion/video_final_sbs_halfwidth_zd40.mp4
+#   outputs_hires_fusion/video_final_sbs_halfwidth_zd30.mp4
+#   outputs_hires_fusion/video_final_sbs_halfwidth_zd25.mp4
+```
+
 ## 특허/연구 민감도
 
 Hi-res fusion 아이디어 자체 (asymmetric resolution cascade: 4K geometry + 1920
@@ -176,6 +219,12 @@ diffusion + detail-preserving fusion) 는 **특허 후보**. `splat-inpaint-freq
 topic과 직결. Public commit/push 시 novel 방법의 detail을 너무 구체적으로 commit
 메시지/README에 적지 말 것. 현재 alpha feathering까지는 baseline이므로 공개 OK.
 Frequency-aware variant 구현 시 민감도 재평가 필요.
+
+Disparity mapping (`zero_depth`, `scale_factor`) 의 **static** 형태는 stereo
+표준 기능 (convergence/IPD 조정) 이라 공개 OK. 단 **adaptive** 형태 — saliency
+또는 frame center depth median 기반 자동 zero-plane 결정 — 는 monocular depth
+정규화의 영상별 일관성 문제를 해결하는 system claim 후보이므로 patent
+filing 전까지는 별도 branch / private 으로 두고 구현·평가만 진행.
 
 ## 관련 문서
 
