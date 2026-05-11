@@ -46,9 +46,9 @@
 #
 #   ---- Splat / dilation ---------------------------------------------------
 #   --max_disp N             (default: 20.0)
-#   --zero_depth F           (default: 0.5  -- depth value mapped to disp=0,
+#   --zero_depth F           (default: 0.0  -- depth value mapped to disp=0,
 #                             lower = more pop-out / less push-back)
-#   --scale_factor F         (default: 2.0  -- depth-to-disp slope; 2.0 = legacy)
+#   --scale_factor F         (default: 1.0  -- depth-to-disp slope; sf*md = effective range)
 #   --tile_num N             (default: 2)
 #   --upscale_method NAME    (bicubic / lanczos / bilinear)
 #   --depth_dilate_size N    (4K depth max-filter kernel; 0 = off, try 5/7/11)
@@ -124,8 +124,8 @@ TEMPORAL_SIGMA=0.0
 
 # Splat
 MAX_DISP=20.0
-ZERO_DEPTH=0.5
-SCALE_FACTOR=2.0
+ZERO_DEPTH=0.0
+SCALE_FACTOR=1.0
 TILE_NUM=2
 UPSCALE="bicubic"
 DEPTH_DILATE=0
