@@ -70,6 +70,7 @@ DEPTH_DILATE=0
 DEBUG_DILATION=False
 SD=0
 DEBUG_FUSION=False
+COLOR_MATCH=False
 FULL_NAMES=False
 PROC_LEN=-1
 PER_VIDEO="true"
@@ -105,6 +106,7 @@ while [ $# -gt 0 ]; do
         --debug_dilation)      DEBUG_DILATION="$2"; shift 2 ;;
         --soft_mask_dilate_size) SD="$2"; shift 2 ;;
         --debug_fusion)        DEBUG_FUSION="$2"; shift 2 ;;
+        --color_match)         COLOR_MATCH="$2"; shift 2 ;;
         --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --per_video)           PER_VIDEO="$2"; shift 2 ;;
@@ -164,6 +166,7 @@ echo "  upscale_method   = $UPSCALE"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  depth_dilate     = $DEPTH_DILATE  (debug=$DEBUG_DILATION)"
 echo "  soft_mask_dilate = $SD  (debug=$DEBUG_FUSION)"
+echo "  color_match      = $COLOR_MATCH"
 echo "  full_param_names = $FULL_NAMES"
 echo "  depth_model      = $DEPTH_MODEL"
 case "$DEPTH_MODEL" in
@@ -208,6 +211,7 @@ build_common_args () {
         --debug_dilation      "$DEBUG_DILATION"
         --soft_mask_dilate_size "$SD"
         --debug_fusion        "$DEBUG_FUSION"
+        --color_match         "$COLOR_MATCH"
         --full_param_names    "$FULL_NAMES"
         --process_length      "$PROC_LEN"
         --pre_trained_path    "$PRE_TRAINED"

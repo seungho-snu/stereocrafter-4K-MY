@@ -30,6 +30,7 @@ def build_param_suffix(
     mask_dilate_size: int = 5,
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
+    color_match: bool = False,
     zero_depth: float = 0.0,
     scale_factor: float = 1.0,
     full: bool = False,
@@ -68,6 +69,7 @@ def build_param_suffix(
         bk{N}  --blur_ksize
         bs{σ}  --blur_sigma
         sd{N}  --soft_mask_dilate_size       (post-blur, soft-mask dilate)
+        cm     --color_match                 (per-frame VAE-bias correction; presence-only flag)
     """
     bits = []
     if full or max_disp != 20.0:
@@ -96,6 +98,9 @@ def build_param_suffix(
             bits.append(f"bs{bs}")
         if full or (soft_mask_dilate_size and soft_mask_dilate_size > 0):
             bits.append(f"sd{int(soft_mask_dilate_size)}")
+        if full or color_match:
+            # presence-only flag: 'cm' means color_match was on, absence means off
+            bits.append("cm" if color_match else "cm0")
     return ("_" + "_".join(bits)) if bits else ""
 
 

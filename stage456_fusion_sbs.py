@@ -129,6 +129,85 @@ def _weight_to_vis_u8(weight: np.ndarray) -> np.ndarray:
     return np.stack([u8, u8, u8], axis=-1)
 
 
+def _apply_color_match(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    min_non_hole_ratio: float = 0.05,
+) -> np.ndarray:
+    """
+    Correct the per-channel mean shift introduced by SVD's VAE round-trip in
+    the inpaint video, using the splat video's non-hole region as ground truth.
+
+    Per frame, for each RGB channel:
+        bias = mean(inpaint[non_hole]) - mean(splat[non_hole])
+        inpaint[:] -= bias       # applied to the WHOLE frame, including holes
+
+    Theory: splat (warped input) and inpaint (SVD reconstruction) should agree
+    on absolute color in the non-hole region because both originate from the
+    same source pixels. Any discrepancy in that region is purely SVD/VAE
+    reconstruction bias. Subtracting that bias from the entire inpaint frame
+    -- including the hole region where we don't have ground truth -- transfers
+    the correction to the hole pixels too, eliminating the warm tint without
+    distorting their underlying structure.
+
+    Only the per-channel mean is matched (not std), to avoid altering the
+    color variance of the inpainted content (which would smear genuine detail).
+
+    Frames where the non-hole region is too small (less than
+    min_non_hole_ratio of the total pixels) skip correction because the
+    statistic is unreliable. Default 5% threshold.
+
+    Parameters
+    ----------
+    inpaint_video : (N, H, W, 3) uint8
+    splat_video : (N, H, W, 3) uint8
+    mask_binary_video : (N, H, W) uint8 -- 0 or 255, nonzero = hole
+
+    Returns
+    -------
+    (N, H, W, 3) uint8 -- bias-corrected inpaint
+    """
+    N = inpaint_video.shape[0]
+    total_px = inpaint_video.shape[1] * inpaint_video.shape[2]
+    out = np.empty_like(inpaint_video)
+    n_skipped = 0
+    biases_log = []
+
+    for t in range(N):
+        non_hole = mask_binary_video[t] == 0
+        if non_hole.sum() < total_px * min_non_hole_ratio:
+            out[t] = inpaint_video[t]
+            n_skipped += 1
+            continue
+
+        i_frame = inpaint_video[t].astype(np.float32)
+        s_frame = splat_video[t].astype(np.float32)
+
+        frame_bias = np.zeros(3, dtype=np.float32)
+        for c in range(3):
+            splat_mean = s_frame[..., c][non_hole].mean()
+            inpaint_mean = i_frame[..., c][non_hole].mean()
+            frame_bias[c] = inpaint_mean - splat_mean
+            i_frame[..., c] -= frame_bias[c]
+
+        out[t] = np.clip(i_frame, 0, 255).astype(np.uint8)
+        biases_log.append(frame_bias)
+
+    if biases_log:
+        biases_arr = np.array(biases_log)
+        print(f"[stage 5 color_match] applied to {N - n_skipped}/{N} frames "
+              f"(skipped {n_skipped} due to insufficient non-hole region)")
+        print(f"[stage 5 color_match] mean per-channel bias removed: "
+              f"R={biases_arr[:, 0].mean():+.2f}, "
+              f"G={biases_arr[:, 1].mean():+.2f}, "
+              f"B={biases_arr[:, 2].mean():+.2f}")
+    else:
+        print(f"[stage 5 color_match] skipped all {N} frames "
+              f"(insufficient non-hole region per frame)")
+    return out
+
+
 def _fuse_from_weight(
     splat: np.ndarray,
     inpaint: np.ndarray,
@@ -242,6 +321,7 @@ def main(
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
     debug_fusion: bool = False,
+    color_match: bool = False,
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----
@@ -282,6 +362,7 @@ def main(
         blur_ksize=blur_ksize,
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
+        color_match=color_match,
         full=full_param_names, include_fusion=True,
     )
     paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
@@ -351,6 +432,20 @@ def main(
         mask_rgb, _ = read_video(paths["mask"])
         mask_binary = (mask_rgb[..., 0] > 127).astype(np.uint8) * 255
         del mask_rgb
+
+        # Optional: VAE/SVD bias correction.
+        # SVD's autoencoder introduces a per-frame R+/B- mean shift on
+        # reconstructed pixels. The non-hole region in inpaint should match
+        # the same region in splat (both come from the same source pixels);
+        # any difference is pure VAE bias. Subtracting that bias from the
+        # entire inpaint frame transfers the correction to hole pixels too,
+        # eliminating the warm tint that otherwise looks out of place
+        # against the splat background.
+        if color_match:
+            print(f"[stage 5] color_match: ON (matching inpaint mean to splat non-hole region)")
+            inpaint_right_4k = _apply_color_match(
+                inpaint_right_4k, warped_4k, mask_binary,
+            )
 
         if want_debug:
             # Compute soft weight WITHOUT soft-mask dilation (baseline)

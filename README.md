@@ -534,6 +534,7 @@ Step 3 는 ramp 의 모양 (기울기, 부드러움) 은 그대로 두고 **"100
 | `--blur_ksize N` | `21` | Gaussian blur kernel size. Must be odd; even values are forced odd. `0` disables blur entirely. |
 | `--blur_sigma σ` | `7.0` | Gaussian blur σ. Effective ramp width ≈ `4σ` pixels. Suffix encodes `bs{σ}` for non-default values. |
 | `--soft_mask_dilate_size N` | `0` | Post-blur dilation of the float soft mask. `0` = off. Try `11` / `21` / `41` at 4K. Suffix encodes `sd{N}`. |
+| `--color_match BOOL` | `False` | When `True`, corrects the per-frame R+/B- mean shift that SVD's VAE round-trip introduces in the inpainted right view. Computes per-channel bias as `mean(inpaint[non_hole]) - mean(splat[non_hole])` and subtracts it from the entire inpaint frame, transferring the correction to hole pixels too. Eliminates the warm tint that otherwise makes hole-filled regions stand out against the splat background. Per-frame mean shift only; the variance / detail in the inpaint is preserved. Frames with < 5% non-hole pixels skip correction. Suffix encodes `cm`. |
 | `--debug_fusion BOOL` | `False` | When `True` AND `soft_mask_dilate_size > 0`, save fusion weight (pre/post) and fused (pre/post) plus a 2×2 comparison grid mp4. Pure CPU, ~30 s overhead per 100 frames. |
 
 #### Pipeline-wide
