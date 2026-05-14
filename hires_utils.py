@@ -31,6 +31,7 @@ def build_param_suffix(
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     color_match: bool = False,
+    color_match_method: str = "mean",
     zero_depth: float = 0.0,
     scale_factor: float = 1.0,
     full: bool = False,
@@ -69,7 +70,10 @@ def build_param_suffix(
         bk{N}  --blur_ksize
         bs{σ}  --blur_sigma
         sd{N}  --soft_mask_dilate_size       (post-blur, soft-mask dilate)
-        cm     --color_match                 (per-frame VAE-bias correction; presence-only flag)
+        cm     --color_match=True with method='mean'   (presence-only flag)
+        cmms   --color_match=True with method='meanstd'  (Reinhard mean+std)
+        cmb    --color_match=True with method='boundary' (per-hole ring stats)
+        cmp    --color_match=True with method='poisson'  (cv2.seamlessClone)
     """
     bits = []
     if full or max_disp != 20.0:
@@ -99,8 +103,18 @@ def build_param_suffix(
         if full or (soft_mask_dilate_size and soft_mask_dilate_size > 0):
             bits.append(f"sd{int(soft_mask_dilate_size)}")
         if full or color_match:
-            # presence-only flag: 'cm' means color_match was on, absence means off
-            bits.append("cm" if color_match else "cm0")
+            # method -> short suffix code; backward-compat: cm == cm_mean
+            method_codes = {
+                "mean": "cm",
+                "meanstd": "cmms",
+                "boundary": "cmb",
+                "poisson": "cmp",
+            }
+            if color_match:
+                code = method_codes.get(color_match_method.lower(), "cm")
+                bits.append(code)
+            else:
+                bits.append("cm0")
     return ("_" + "_".join(bits)) if bits else ""
 
 

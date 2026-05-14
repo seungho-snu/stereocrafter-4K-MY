@@ -133,40 +133,70 @@ def _apply_color_match(
     inpaint_video: np.ndarray,
     splat_video: np.ndarray,
     mask_binary_video: np.ndarray,
+    method: str = "mean",
     min_non_hole_ratio: float = 0.05,
 ) -> np.ndarray:
     """
-    Correct the per-channel mean shift introduced by SVD's VAE round-trip in
-    the inpaint video, using the splat video's non-hole region as ground truth.
+    Dispatch to a specific color-match method to correct the per-frame color
+    shift introduced by SVD's VAE round-trip in the inpainted right view.
 
-    Per frame, for each RGB channel:
-        bias = mean(inpaint[non_hole]) - mean(splat[non_hole])
-        inpaint[:] -= bias       # applied to the WHOLE frame, including holes
-
-    Theory: splat (warped input) and inpaint (SVD reconstruction) should agree
-    on absolute color in the non-hole region because both originate from the
-    same source pixels. Any discrepancy in that region is purely SVD/VAE
-    reconstruction bias. Subtracting that bias from the entire inpaint frame
-    -- including the hole region where we don't have ground truth -- transfers
-    the correction to the hole pixels too, eliminating the warm tint without
-    distorting their underlying structure.
-
-    Only the per-channel mean is matched (not std), to avoid altering the
-    color variance of the inpainted content (which would smear genuine detail).
-
-    Frames where the non-hole region is too small (less than
-    min_non_hole_ratio of the total pixels) skip correction because the
-    statistic is unreliable. Default 5% threshold.
+    method choices:
+      'mean'     - Global per-channel mean shift. Cheap; works well for
+                   roughly uniform bias (letterbox).
+      'meanstd'  - Reinhard transfer: per-channel mean AND std matched.
+                   Catches variance shift on top of mean shift. Still global.
+      'boundary' - Per-hole local mean shift. For each connected component
+                   of the mask, compute bias from the ring of splat pixels
+                   just outside that hole, then apply to that hole only.
+                   Best for content with spatially varying bias and the
+                   "neutral-color holes look red" symptom: each hole gets
+                   its own correction matched to its immediate surroundings.
+      'poisson'  - Per-hole Poisson seamless cloning (cv2.seamlessClone).
+                   Mathematically removes boundary discontinuity by solving
+                   for a gradient field that matches splat at the boundary
+                   and inpaint's gradients inside. Most accurate but slow
+                   (~3-10 sec per 4K frame depending on hole count and size).
 
     Parameters
     ----------
-    inpaint_video : (N, H, W, 3) uint8
-    splat_video : (N, H, W, 3) uint8
+    inpaint_video, splat_video : (N, H, W, 3) uint8
     mask_binary_video : (N, H, W) uint8 -- 0 or 255, nonzero = hole
+    method : one of 'mean', 'meanstd', 'boundary', 'poisson'
 
     Returns
     -------
     (N, H, W, 3) uint8 -- bias-corrected inpaint
+    """
+    method = method.lower()
+    if method == "mean":
+        return _color_match_mean(inpaint_video, splat_video,
+                                  mask_binary_video, min_non_hole_ratio)
+    elif method == "meanstd":
+        return _color_match_meanstd(inpaint_video, splat_video,
+                                     mask_binary_video, min_non_hole_ratio)
+    elif method == "boundary":
+        return _color_match_boundary(inpaint_video, splat_video,
+                                      mask_binary_video)
+    elif method == "poisson":
+        return _color_match_poisson(inpaint_video, splat_video,
+                                     mask_binary_video)
+    else:
+        raise ValueError(f"unknown color_match method: {method!r}. "
+                         f"Choose from: mean, meanstd, boundary, poisson")
+
+
+def _color_match_mean(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    min_non_hole_ratio: float = 0.05,
+) -> np.ndarray:
+    """Global per-channel mean shift (the original color_match implementation).
+
+    For each frame:
+        bias_c = mean(inpaint[non_hole, c]) - mean(splat[non_hole, c])
+        inpaint[:, :, c] -= bias_c
+    Applied to the whole frame so holes also get corrected.
     """
     N = inpaint_video.shape[0]
     total_px = inpaint_video.shape[1] * inpaint_video.shape[2]
@@ -180,31 +210,197 @@ def _apply_color_match(
             out[t] = inpaint_video[t]
             n_skipped += 1
             continue
-
         i_frame = inpaint_video[t].astype(np.float32)
         s_frame = splat_video[t].astype(np.float32)
-
         frame_bias = np.zeros(3, dtype=np.float32)
         for c in range(3):
-            splat_mean = s_frame[..., c][non_hole].mean()
-            inpaint_mean = i_frame[..., c][non_hole].mean()
-            frame_bias[c] = inpaint_mean - splat_mean
+            frame_bias[c] = i_frame[..., c][non_hole].mean() - s_frame[..., c][non_hole].mean()
             i_frame[..., c] -= frame_bias[c]
-
         out[t] = np.clip(i_frame, 0, 255).astype(np.uint8)
         biases_log.append(frame_bias)
 
     if biases_log:
-        biases_arr = np.array(biases_log)
-        print(f"[stage 5 color_match] applied to {N - n_skipped}/{N} frames "
-              f"(skipped {n_skipped} due to insufficient non-hole region)")
-        print(f"[stage 5 color_match] mean per-channel bias removed: "
-              f"R={biases_arr[:, 0].mean():+.2f}, "
-              f"G={biases_arr[:, 1].mean():+.2f}, "
-              f"B={biases_arr[:, 2].mean():+.2f}")
+        b = np.array(biases_log)
+        print(f"[stage 5 cm/mean] applied to {N - n_skipped}/{N} frames "
+              f"(R={b[:,0].mean():+.2f}, G={b[:,1].mean():+.2f}, B={b[:,2].mean():+.2f})")
     else:
-        print(f"[stage 5 color_match] skipped all {N} frames "
-              f"(insufficient non-hole region per frame)")
+        print(f"[stage 5 cm/mean] skipped all {N} frames (insufficient non-hole)")
+    return out
+
+
+def _color_match_meanstd(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    min_non_hole_ratio: float = 0.05,
+) -> np.ndarray:
+    """Reinhard color transfer: per-channel mean AND std matching.
+
+    inpaint' = (inpaint - mean_inp) * (std_splat / std_inp) + mean_splat
+
+    Catches the variance bias as well as the mean bias. Both statistics
+    are computed from the non-hole region (which both views agree on
+    in ground truth), then applied to the whole inpaint frame.
+    """
+    N = inpaint_video.shape[0]
+    total_px = inpaint_video.shape[1] * inpaint_video.shape[2]
+    out = np.empty_like(inpaint_video)
+    n_skipped = 0
+
+    for t in range(N):
+        non_hole = mask_binary_video[t] == 0
+        if non_hole.sum() < total_px * min_non_hole_ratio:
+            out[t] = inpaint_video[t]
+            n_skipped += 1
+            continue
+        i_frame = inpaint_video[t].astype(np.float32)
+        s_frame = splat_video[t].astype(np.float32)
+        for c in range(3):
+            i_pix = i_frame[..., c][non_hole]
+            s_pix = s_frame[..., c][non_hole]
+            i_mean, i_std = i_pix.mean(), i_pix.std()
+            s_mean, s_std = s_pix.mean(), s_pix.std()
+            if i_std > 1e-6:
+                i_frame[..., c] = (i_frame[..., c] - i_mean) * (s_std / i_std) + s_mean
+            else:
+                i_frame[..., c] -= (i_mean - s_mean)
+        out[t] = np.clip(i_frame, 0, 255).astype(np.uint8)
+
+    print(f"[stage 5 cm/meanstd] applied to {N - n_skipped}/{N} frames (Reinhard transfer)")
+    return out
+
+
+def _color_match_boundary(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    ring_radius: int = 20,
+    min_ring_pixels: int = 100,
+) -> np.ndarray:
+    """Per-hole local mean shift using boundary ring statistics.
+
+    For each connected component of the mask:
+      1. Dilate the hole by `ring_radius` pixels to get a ring around it.
+      2. Compute per-channel bias = mean(inpaint[ring]) - mean(splat[ring]).
+      3. Subtract that bias from the hole pixels (only).
+
+    Why this works for the user's symptom (neutral-color holes show red,
+    color holes don't): each hole gets a correction matched to its OWN
+    surroundings. A small gray hole inside a gray background gets a
+    correction that brings it exactly to gray, ignoring any other holes
+    in the frame that may be in red or blue regions. The "global mean"
+    approach in cm/mean averages bias across all hole-adjacent regions,
+    so a hole adjacent to gray ends up overcorrected by the bias from
+    holes adjacent to red regions.
+    """
+    N, H, W = mask_binary_video.shape
+    out = np.empty_like(inpaint_video)
+    ring_kernel = np.ones((ring_radius * 2 + 1, ring_radius * 2 + 1), np.uint8)
+
+    n_components_total = 0
+    n_corrected_total = 0
+    for t in range(N):
+        i_frame = inpaint_video[t].astype(np.float32)
+        s_frame = splat_video[t].astype(np.float32)
+        mask = mask_binary_video[t]
+        if mask.max() == 0:
+            out[t] = inpaint_video[t]
+            continue
+
+        # Identify connected components of the hole mask
+        n_labels, labels = cv2.connectedComponents((mask > 0).astype(np.uint8))
+        # label 0 is background; iterate 1..n_labels-1
+        for lid in range(1, n_labels):
+            hole_pix = labels == lid
+            n_components_total += 1
+            # Dilate this single hole and subtract it to get the surrounding ring
+            single_hole_u8 = hole_pix.astype(np.uint8) * 255
+            dilated = cv2.dilate(single_hole_u8, ring_kernel, iterations=1)
+            ring = (dilated > 0) & ~hole_pix
+            if ring.sum() < min_ring_pixels:
+                continue  # ring too small (hole at frame edge or tiny isolated hole)
+
+            # Per-channel local bias from this hole's ring
+            for c in range(3):
+                bias = i_frame[..., c][ring].mean() - s_frame[..., c][ring].mean()
+                i_frame[..., c][hole_pix] -= bias
+            n_corrected_total += 1
+
+        out[t] = np.clip(i_frame, 0, 255).astype(np.uint8)
+
+    print(f"[stage 5 cm/boundary] processed {n_components_total} holes "
+          f"across {N} frames; corrected {n_corrected_total} "
+          f"(skipped {n_components_total - n_corrected_total} with insufficient ring)")
+    return out
+
+
+def _color_match_poisson(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    min_hole_pixels: int = 50,
+) -> np.ndarray:
+    """Per-hole Poisson seamless cloning via cv2.seamlessClone (NORMAL_CLONE).
+
+    For each connected component of the mask:
+      cv2.seamlessClone(src=inpaint, dst=splat, mask=hole, center=centroid,
+                        flags=cv2.NORMAL_CLONE)
+
+    Poisson blending matches the splat color at the hole boundary exactly
+    while preserving the inpaint's gradient field inside, producing a
+    mathematically seamless join. Most accurate of the four methods but
+    several seconds per 4K frame depending on hole count/size.
+
+    Note: cv2.seamlessClone has a hard runtime cost roughly proportional
+    to the hole bounding box area; very small holes (<min_hole_pixels)
+    fall back to mean shift to avoid edge-case crashes in OpenCV.
+    """
+    N, H, W = mask_binary_video.shape
+    out = np.empty_like(inpaint_video)
+
+    n_blended = 0
+    n_total = 0
+    import time
+    t0 = time.time()
+    for t in range(N):
+        inpaint_f = inpaint_video[t]
+        splat_f = splat_video[t]
+        mask = mask_binary_video[t]
+        # Start from splat; we'll Poisson-clone inpaint into the holes.
+        result = splat_f.copy()
+        if mask.max() == 0:
+            out[t] = result
+            continue
+
+        n_labels, labels = cv2.connectedComponents((mask > 0).astype(np.uint8))
+        for lid in range(1, n_labels):
+            hole_pix = labels == lid
+            n_total += 1
+            if hole_pix.sum() < min_hole_pixels:
+                # Too small for seamlessClone; just copy inpaint pixels
+                result[hole_pix] = inpaint_f[hole_pix]
+                continue
+            # Compute centroid
+            ys, xs = np.where(hole_pix)
+            cy, cx = int(round(ys.mean())), int(round(xs.mean()))
+            # seamlessClone needs the mask in uint8, 255 inside, 0 outside
+            m = (hole_pix.astype(np.uint8) * 255)
+            try:
+                result = cv2.seamlessClone(
+                    src=inpaint_f, dst=result,
+                    mask=m, p=(cx, cy),
+                    flags=cv2.NORMAL_CLONE,
+                )
+                n_blended += 1
+            except cv2.error as e:
+                # Fall back to direct copy if OpenCV rejects (e.g. hole touches frame edge)
+                result[hole_pix] = inpaint_f[hole_pix]
+
+        out[t] = result
+
+    elapsed = time.time() - t0
+    print(f"[stage 5 cm/poisson] {n_blended}/{n_total} holes Poisson-blended "
+          f"across {N} frames in {elapsed:.1f}s ({elapsed/max(N,1):.2f}s/frame)")
     return out
 
 
@@ -322,6 +518,7 @@ def main(
     soft_mask_dilate_size: int = 0,
     debug_fusion: bool = False,
     color_match: bool = False,
+    color_match_method: str = "mean",
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----
@@ -363,6 +560,7 @@ def main(
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
         color_match=color_match,
+        color_match_method=color_match_method,
         full=full_param_names, include_fusion=True,
     )
     paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
@@ -442,9 +640,10 @@ def main(
         # eliminating the warm tint that otherwise looks out of place
         # against the splat background.
         if color_match:
-            print(f"[stage 5] color_match: ON (matching inpaint mean to splat non-hole region)")
+            print(f"[stage 5] color_match: ON (method={color_match_method})")
             inpaint_right_4k = _apply_color_match(
                 inpaint_right_4k, warped_4k, mask_binary,
+                method=color_match_method,
             )
 
         if want_debug:

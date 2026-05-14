@@ -138,6 +138,7 @@ BLUR_S=7.0
 SD=0
 DEBUG_FUSION=False
 COLOR_MATCH=False
+CM_METHOD=mean
 
 # Misc
 FULL_NAMES=False
@@ -180,6 +181,7 @@ while [ $# -gt 0 ]; do
         --soft_mask_dilate_size) SD="$2"; shift 2 ;;
         --debug_fusion)          DEBUG_FUSION="$2"; shift 2 ;;
         --color_match)           COLOR_MATCH="$2"; shift 2 ;;
+        --color_match_method)    CM_METHOD="$2"; shift 2 ;;
         # misc
         --full_param_names)      FULL_NAMES="$2"; shift 2 ;;
         --process_length)        PROC_LEN="$2"; shift 2 ;;
@@ -232,7 +234,7 @@ echo "  debug_dilation   = $DEBUG_DILATION"
 echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  soft_mask_dilate = $SD"
 echo "  debug_fusion     = $DEBUG_FUSION"
-echo "  color_match      = $COLOR_MATCH"
+echo "  color_match      = $COLOR_MATCH (method=$CM_METHOD)"
 echo "  full_param_names = $FULL_NAMES"
 echo "  process_length   = $PROC_LEN"
 if [ "$ONLY_STAGE" != "0" ]; then
@@ -346,6 +348,7 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --soft_mask_dilate_size "$SD" \
         --debug_fusion     "$DEBUG_FUSION" \
         --color_match      "$COLOR_MATCH" \
+        --color_match_method "$CM_METHOD" \
         --full_param_names "$FULL_NAMES" \
         "${COMMON_DM_ARGS[@]}"
     echo ""
