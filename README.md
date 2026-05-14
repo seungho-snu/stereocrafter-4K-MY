@@ -381,85 +381,24 @@ Debug-only files (only when `--debug_dilation True` or `--debug_fusion True`):
 
 ### Depth-to-disparity mapping
 
-Stage 1-2 turns normalized depth into per-pixel horizontal disparity using:
+Stage 1-2 turns normalized inverse-depth `d` into per-pixel horizontal disparity using:
 
 ```
 disp = (d − zero_depth) × scale_factor × max_disp
 ```
 
-where `d ∈ [0, 1]` is the depth video (closer = larger, after DepthCrafter / DAv2 normalization to the video's min/max). Three knobs:
+with defaults `zero_depth=0.0`, `scale_factor=1.0`, giving `disp = d × max_disp` (range `[0, max_disp]`, pure pop-out from the screen plane).
 
-| Flag | Default | Role |
-|---|---|---|
-| `--max_disp` | `20.0` | Disparity scale in 4K pixels. At default `zero_depth=0, scale_factor=1`, output disparity range is `[0, max_disp]`. |
-| `--zero_depth` | `0.0` | Depth value that maps to zero disparity (the screen / convergence plane). `0` = farthest pixels sit at screen, everything else pops out. Raising it (e.g. `0.5`) moves the convergence plane forward and adds push-back (negative parallax) to the far end. |
-| `--scale_factor` | `1.0` | Multiplicative gain on `(d − zero_depth)`. Default `1.0` keeps `max_disp` as the literal cap on disparity output. |
-
-#### Default behavior — pure pop-out
-
-With defaults `zero_depth=0, scale_factor=1`, the formula simplifies to:
-
-```
-disp = d × max_disp     ∈  [0, max_disp]
-```
-
-i.e., everything is at or in front of the screen, with disparity bounded by `max_disp`. This is appropriate when DepthCrafter's depth distribution is skewed toward the far end (typical for general-purpose video) and you want pop-out depth from the start.
-
-#### Reproducing legacy `(d × 2 − 1) × max_disp`
-
-The original StereoCrafter formula is symmetric (`±max_disp`, screen plane at the depth midpoint). To reproduce it, override both knobs explicitly:
+Common adjustments:
 
 ```bash
-bash run_hires_fusion.sh video.mp4 --zero_depth 0.5 --scale_factor 2.0
-# → ..._zd50_sf2.mp4
+bash run_hires_fusion.sh video.mp4 --max_disp 30                            # stronger 3D
+bash run_hires_fusion.sh video.mp4 --zero_depth -0.1                        # more pop-out anchoring
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.2                         # add push-back to background
+bash run_hires_fusion.sh video.mp4 --zero_depth 0.5 --scale_factor 2.0      # legacy symmetric mapping
 ```
 
-#### Tuning examples
-
-```bash
-# Default — pure pop-out, screen plane at depth=0 (farthest pixels)
-bash run_hires_fusion.sh video.mp4
-# → video_final_sbs_halfwidth.mp4   (no suffix)
-
-# Slight push-back on background (some pixels behind screen)
-bash run_hires_fusion.sh video.mp4 --zero_depth 0.2
-# → video_final_sbs_halfwidth_zd20.mp4
-
-# Symmetric mid-convergence (≈ legacy with scale_factor preserved)
-bash run_hires_fusion.sh video.mp4 --zero_depth 0.3
-# → video_final_sbs_halfwidth_zd30.mp4
-
-# Full legacy reproduction
-bash run_hires_fusion.sh video.mp4 --zero_depth 0.5 --scale_factor 2.0
-# → video_final_sbs_halfwidth_zd50_sf2.mp4
-```
-
-Sweep results coexist in the same `--save_dir` because the suffix is auto-generated from non-default param values. Stage 1-2 (warp) reruns for each `zero_depth` because the disparity field changes.
-
-#### `scale_factor` and `max_disp` are mathematically redundant
-
-The formula factors as `(d − zero_depth) × (scale_factor × max_disp)`. Only the **product** `scale_factor × max_disp` affects the disparity output. These commands produce **byte-identical disparity fields** (and downstream right-view warps):
-
-```bash
-bash run_hires_fusion.sh video.mp4 --max_disp 30 --scale_factor 1.0   # product = 30
-bash run_hires_fusion.sh video.mp4 --max_disp 20 --scale_factor 1.5   # product = 30
-bash run_hires_fusion.sh video.mp4 --max_disp 15 --scale_factor 2.0   # product = 30
-```
-
-The filenames differ (`_md30`, `_sf1.5`, `_md15_sf2` respectively) so the runs do not clobber each other on disk. In practice, pick **`--max_disp` as your primary intensity knob** and leave `--scale_factor` at the default. `--scale_factor` is exposed mainly to (a) reproduce the legacy formula, and (b) allow independent spread adjustment after shifting `--zero_depth`.
-
-#### Suffix encoding
-
-| Run | Emitted suffix |
-|---|---|
-| Default (`zd=0, sf=1`) | _(none)_ |
-| `--zero_depth 0.3` | `_zd30` |
-| `--zero_depth 0.5` | `_zd50` |
-| `--scale_factor 2.0` | `_sf2` |
-| `--scale_factor 1.5` | `_sf1.5` |
-| `--zero_depth 0.5 --scale_factor 2.0` (legacy) | `_zd50_sf2` |
-
-`zero_depth` is encoded as percent integer (`zd{round(zero_depth * 100)}`); `scale_factor` is encoded as int when whole, otherwise float. Non-default values only — defaults yield empty suffix.
+For the full picture — formula derivation, what `d` actually is, the sign-convention difference between this code and academic stereo literature, the default-change history, and tuning recipes for pop-out vs. push-back — see [`docs/STEREO_DEPTH_CONTROL.md`](docs/STEREO_DEPTH_CONTROL.md).
 
 ### The 4 dilation knobs
 
@@ -617,21 +556,24 @@ Read that as: `max_disp=20, depth_res=1920, upscale=bicubic, tile_num=2, zero_de
 
 ### Suffix codes
 
-| Code | Param | Notes |
+Non-default parameter values are encoded into the output filename so sweeps coexist in one directory. A quick reference:
+
+| Code | CLI flag | Encoding |
 |---|---|---|
-| `dmdav2{s\|b\|l\|g}` | `--depth_model dav2 --dav2_size ...` | Stage 1-2 (depth-source identity). Empty when `--depth_model depthcrafter` (default) so legacy filenames are preserved. |
-| `dmext_{stem}` | `--depth_model external --depth_path ...` | Stage 1-2. Stem is the basename of `--depth_path` (sanitized, max 24 chars). |
-| `md{N}` | `--max_disp` | Stage 1-2 |
-| `zd{N}` | `--zero_depth` | Stage 1-2. Encoded as percent int (`zd30` = 0.30, `zd50` = 0.50). Omitted when default (0.0). |
-| `sf{N}` | `--scale_factor` | Stage 1-2. Omitted when default (1.0). |
-| `dr{N}` | `--depth_res` | Stage 1-2 |
-| `up{lan,bic,bil}` | `--upscale_method` | Stage 4-6 input |
-| `tn{N}` | `--tile_num` | Stage 3 |
-| `dd{N}` | `--depth_dilate_size` | Stage 1-2 (4K depth dilation) |
-| `pd{N}` | `--mask_dilate_size` | Stage 4-6 (**p**re-blur **d**ilate, includes `pd0`) |
-| `bk{N}` | `--blur_ksize` | Stage 4-6 |
-| `bs{σ}` | `--blur_sigma` | Stage 4-6 |
-| `sd{N}` | `--soft_mask_dilate_size` | Stage 4-6 (**s**oft-mask **d**ilate) |
+| `md{N}` | `--max_disp` | integer or float |
+| `zd{N}` | `--zero_depth` | `round(value × 100)`, e.g. `zd30` = 0.30, `zd-20` = −0.2 |
+| `sf{N}` | `--scale_factor` | integer or float |
+| `dr{N}` | `--depth_res` | integer |
+| `up{3}` | `--upscale_method` | first 3 letters |
+| `tn{N}` | `--tile_num` | integer |
+| `dd{N}` | `--depth_dilate_size` | integer kernel size |
+| `pd{N}` | `--mask_dilate_size` | integer kernel size (pre-blur) |
+| `bk{N}` | `--blur_ksize` | integer kernel size |
+| `bs{N}` | `--blur_sigma` | integer or float |
+| `sd{N}` | `--soft_mask_dilate_size` | integer kernel size (post-blur) |
+| `dm{name}` | `--depth_model` / `--dav2_size` / `--depth_path` | depth-source identity, e.g. `dmdav2l`, `dmext_my_file` |
+
+Defaults produce empty bits. For the full encoding rules, worked examples, and how to read a filename back into a parameter set, see [`docs/SUFFIX_ENCODING.md`](docs/SUFFIX_ENCODING.md).
 
 ### Debug grids
 
@@ -679,6 +621,14 @@ Per-video is the default because you get a finished SBS output for each video as
 - DepthCrafter has practical memory limits — `depth_res=1920` is already aggressive. If you see OOM, drop to `1280` or `1024`.
 - The baseline fusion is alpha feathering; the seam may still be visible in extreme cases (large disparities + high-frequency texture at hole boundary). The 4 dilation knobs above mitigate but do not eliminate this. Frequency-aware fusion is planned as a follow-up.
 - Ensure the input's native resolution is actually close to 4K. Feeding a 1080p-upscaled "fake 4K" source just means more compute for no detail gain.
+
+### Further reading
+
+Deeper references that used to be inline in this README have been split out:
+
+- [`docs/STEREO_DEPTH_CONTROL.md`](docs/STEREO_DEPTH_CONTROL.md) — depth-to-disparity formula, what `d` actually is, the sign-convention difference between this code and academic stereo literature, the default-change history (legacy `zd=0.5, sf=2` → current `zd=0, sf=1`), and tuning recipes for pop-out vs. push-back.
+- [`docs/SUFFIX_ENCODING.md`](docs/SUFFIX_ENCODING.md) — per-parameter encoding rules, worked examples, the `zero_depth × 100` rule both ways, full mode, implementation notes.
+- [`docs/PARAMETER_TUNING.md`](docs/PARAMETER_TUNING.md) — which stages need to rerun when a given parameter changes, sweep workflow (cost-conscious ordering), symptom-driven tuning table.
 
 
 ## 📚 Citation

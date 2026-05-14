@@ -243,6 +243,12 @@ filing 전까지는 별도 branch / private 으로 두고 구현·평가만 진�
 
 ## 관련 문서
 
+### 이 레포 안 (docs/)
+- [`docs/STEREO_DEPTH_CONTROL.md`](docs/STEREO_DEPTH_CONTROL.md) — depth-to-disparity 매핑 종합. 수식, `d` 정의, **부호 규약 (코드 변수 vs 학계)**, default 변경 이력, 튜닝 레시피, 한계 (relative inverse-depth, frame violation, vergence). 입체감 관련 질문 받으면 먼저 여기 참조.
+- [`docs/SUFFIX_ENCODING.md`](docs/SUFFIX_ENCODING.md) — 파라미터 → 파일명 인코딩 규칙. `zd{N}` 등 양방향 변환표, full mode, 구현 노트 (`build_param_suffix` signature 변경 금지 룰 포함).
+- [`docs/PARAMETER_TUNING.md`](docs/PARAMETER_TUNING.md) — 어떤 파라미터가 어느 stage 까지 cache invalidate 하는지 dependency map, sweep workflow (cost-conscious ordering), symptom-driven tuning table.
+
+### 외부 레포
 - [`seungho-snu/research-journal`](https://github.com/seungho-snu/research-journal) — 개발 history, 시행착오
 - [`seungho-snu/linux-dev-notes`](https://github.com/seungho-snu/linux-dev-notes) — 환경/도구 레퍼런스
   - `cuda/multi-arch-빌드.md` — Forward-Warp 같은 커스텀 extension
