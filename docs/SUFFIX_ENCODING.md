@@ -41,6 +41,10 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `bk{N}` | `--blur_ksize` | `21` | Integer kernel size. | `bk31` |
 | `bs{N}` | `--blur_sigma` | `7.0` | Integer if whole, else float. | `bs10`, `bs7.5` |
 | `sd{N}` | `--soft_mask_dilate_size` | `0` (off) | Integer kernel size, **s**oft-mask **d**ilate. | `sd5` |
+| `cm` | `--color_match True --color_match_method mean` | (off) | Presence-only flag, no number. **c**olor **m**atch, mean method. | `cm` |
+| `cmms` | `--color_match True --color_match_method meanstd` | (off) | Reinhard mean+std transfer. | `cmms` |
+| `cmb` | `--color_match True --color_match_method boundary` | (off) | Per-hole ring-based local correction. | `cmb` |
+| `cmp` | `--color_match True --color_match_method poisson` | (off) | `cv2.seamlessClone` per hole. | `cmp` |
 
 Default values are checked against the constants in `hires_utils.build_param_suffix()` / `build_param_suffix_v2()`.
 

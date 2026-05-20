@@ -1,0 +1,180 @@
+# Color Match: SVD VAE Bias Correction
+
+This document explains what `--color_match` does, why each of its four methods exists, and how to pick one for your symptom. For the high-level option summary see [`../README.md`](../README.md); for how it fits into the cache invalidation rules see [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md).
+
+## Contents
+
+- [The problem](#the-problem)
+- [Pipeline location](#pipeline-location)
+- [Method 1: mean (default, `cm`)](#method-1-mean-default-cm)
+- [Method 2: meanstd (`cmms`)](#method-2-meanstd-cmms)
+- [Method 3: boundary (`cmb`)](#method-3-boundary-cmb)
+- [Method 4: poisson (`cmp`)](#method-4-poisson-cmp)
+- [Decision guide](#decision-guide)
+- [Sweep recipe](#sweep-recipe)
+- [Suffix codes](#suffix-codes)
+- [Limitations](#limitations)
+
+## The problem
+
+The inpainted right view in stage 3 is produced by Stable Video Diffusion (SVD), which runs the frames through an autoencoder (`AutoencoderKLTemporalDecoder`) on the way in and out. That encode→decode round-trip shifts per-channel pixel means by a small amount with a fairly characteristic pattern: roughly `R +14, G +10, B -2` for neutral-color content. Two consequences in the fused result:
+
+1. **Letterbox region**: a `(5, 5, 5)` input letterbox in the warped (splat) view becomes `(19, 15, 3)` in the inpaint SBS right view. The fusion step would normally hide this because splat color is used outside holes, but the difference becomes visible at the boundary of any hole that touches the letterbox.
+
+2. **Inside hole regions**: pixels that the SVD fills in carry the bias as well. The bias is the same in absolute terms everywhere but it's only visually obvious where the surrounding content is neutral (gray, white, black, low-saturation skin). Holes adjacent to those regions show a warm cast against the splat background, which makes the seam between hole and non-hole visible. Holes adjacent to colorful regions (red walls, blue sky) hide the bias because their existing chroma signal drowns out the small shift.
+
+Color match corrects this by treating the splat view as ground truth (it never passes through SVD) and adjusting the inpaint view to match.
+
+## Pipeline location
+
+```
+Stage 4-6:
+  read warped_4k.mp4         (splat, ground truth color)
+  read mask.mp4              (occlusion mask, 1 = hole)
+  read inpaint_sbs.mp4 → upsample right half to 4K   (SVD output, biased)
+
+  if --color_match True:
+      inpaint_right_4k = _apply_color_match(inpaint_right_4k, warped_4k, mask,
+                                            method=color_match_method)
+
+  fused = soft_weight * inpaint_right_4k + (1 - soft_weight) * warped_4k
+```
+
+Color match runs before fusion, so the corrected inpaint flows naturally through the rest of the pipeline. It does not touch the splat view or the mask.
+
+## Method 1: mean (default, `cm`)
+
+```
+for each frame:
+    for each channel c:
+        bias[c] = mean(inpaint[non_hole, c]) - mean(splat[non_hole, c])
+        inpaint[:, :, c] -= bias[c]
+```
+
+Computes the per-channel bias from the non-hole region (where both views agree on ground truth) and subtracts it from the whole inpaint frame.
+
+- **Cost**: ~50 ms per 4K frame
+- **Catches**: uniform bias (letterbox returns to its original near-black)
+- **Misses**: spatially varying bias (different regions of the frame have different bias magnitudes), variance bias (the spread of values changes through the VAE), boundary discontinuities
+
+This is the default because it's cheap and fixes the most obvious symptom (letterbox color shift). It also preserves all existing cached files since the suffix `cm` matches what version 1 of the feature produced.
+
+## Method 2: meanstd (`cmms`)
+
+Reinhard color transfer (Reinhard et al. 2001):
+
+```
+for each frame, for each channel c:
+    inpaint[:, :, c] = (inpaint[:, :, c] - mean_inp) * (std_splat / std_inp) + mean_splat
+```
+
+Matches both the per-channel mean and standard deviation against the non-hole region of the splat view.
+
+- **Cost**: ~50 ms per 4K frame (about the same as mean)
+- **Catches**: mean bias AND variance bias (color "stretches" introduced by the VAE)
+- **Misses**: spatially varying bias, boundary continuity
+
+Better than `mean` when the SVD output has a different contrast or saturation in the corrected color compared to the splat, not just a different absolute color. In practice the variance shift is usually smaller than the mean shift, so `meanstd` tends to be a marginal improvement over `mean` rather than a dramatic one.
+
+## Method 3: boundary (`cmb`)
+
+Per-hole local mean shift:
+
+```
+identify each connected component of the mask (each hole)
+for each hole:
+    dilate the hole by 20px → ring (a band of splat pixels just outside)
+    for each channel c:
+        bias[c] = mean(inpaint[ring, c]) - mean(splat[ring, c])
+        inpaint[hole, c] -= bias[c]
+```
+
+Each hole gets its own correction matched to its own immediate surroundings. The 20px ring radius is the default and works well for most 4K content.
+
+- **Cost**: ~200 ms per 4K frame (connected-component pass + per-hole stats)
+- **Catches**: spatially varying bias, the "neutral-color holes look red, colored holes don't" symptom
+- **Misses**: discontinuity exactly at the hole boundary if the inpaint's gradient differs from splat at that boundary
+
+This is the method that solves the most common real-world symptom. The intuition: a hole inside a gray region sees a gray ring around it; the bias computed from that ring is whatever shift is happening locally in the gray region, regardless of how strong the bias is elsewhere in the frame. Holes inside colorful regions get smaller corrections (because the ring shows smaller measurable bias) and stay matched too.
+
+In a controlled test scene where SVD bias is `R+20` in a gray region and `R+3` in an adjacent red region, `mean` over-corrects the gray hole (residual `R+5` red cast) while `boundary` brings it to exact neutral.
+
+## Method 4: poisson (`cmp`)
+
+Per-hole Poisson seamless cloning via OpenCV:
+
+```
+for each hole:
+    result = cv2.seamlessClone(
+        src=inpaint, dst=splat,
+        mask=hole_mask,
+        p=hole_centroid,
+        flags=cv2.NORMAL_CLONE,
+    )
+```
+
+Poisson blending (Pérez et al. 2003) solves a partial differential equation that produces an image which matches the splat color exactly at the hole boundary AND preserves the inpaint's internal gradient field. The result is mathematically seamless: no visible discontinuity at the boundary, with the inpaint's details still present inside.
+
+- **Cost**: ~3-10 seconds per 4K frame depending on hole count and total hole area. For a 100-frame test clip, expect 8-20 minutes on CPU. Scales linearly with the bounding box area of all holes combined.
+- **Catches**: exact boundary color match, gradient continuity, all the cases the other three methods miss
+- **Misses**: very small holes can over-smooth; holes touching the frame edge are skipped with a direct copy fallback
+
+This is the strongest method available without a learned mixer. The cost is high enough that you probably want to use it only after a sweep has confirmed it's strictly better than `boundary`. For final renders rather than iterative tuning.
+
+## Decision guide
+
+If you're seeing:
+
+- **Letterbox region is the wrong color in the output**: `mean` is enough. Cheap and definitive.
+- **Hole-fill regions on neutral-color backgrounds (gray walls, white surfaces, skin) look reddish**: try `boundary`. This is the symptom that motivated adding it. If `boundary` doesn't fully resolve it, `poisson` will.
+- **Hole-fill regions have visibly different saturation or contrast from surroundings, not just hue**: try `meanstd`. The std matching catches variance bias that mean alone misses.
+- **The boundary between hole and non-hole is still visible after `boundary`**: try `poisson`. The other methods adjust the hole content; only `poisson` directly removes the discontinuity at the boundary itself.
+- **All four methods leave residual artifacts**: the issue may not be VAE bias. Check whether the stage 3 grid composition introduced aliasing (try `--upscale_method lanczos` on the inpaint upsample), whether the mask is correctly aligned with the actual disocclusion (check the stage 1-2 debug grid if `--debug_dilation True`), and whether the mask boundary is too sharp for the blend (raise `--blur_sigma`).
+
+## Sweep recipe
+
+Because all four methods affect only stage 4-6, a method sweep does NOT reinvalidate the upstream cache (stage 1-2 and stage 3 outputs). Each method run takes only the stage 4-6 work, which is CPU-bound and fast for the first three methods, slower for `poisson`.
+
+```bash
+# Run all four methods + the baseline (no color_match)
+for METHOD in mean meanstd boundary poisson; do
+    bash run_hires_fusion.sh video.mp4 \
+        --only_stage 456 \
+        --color_match True \
+        --color_match_method $METHOD
+done
+
+# Also keep the no-correction baseline for direct comparison
+bash run_hires_fusion.sh video.mp4 --only_stage 456 --color_match False
+```
+
+Output files:
+
+```
+<stem>_final_sbs_halfwidth.mp4          # no color match (baseline)
+<stem>_final_sbs_halfwidth_cm.mp4       # method=mean
+<stem>_final_sbs_halfwidth_cmms.mp4     # method=meanstd
+<stem>_final_sbs_halfwidth_cmb.mp4      # method=boundary
+<stem>_final_sbs_halfwidth_cmp.mp4      # method=poisson
+```
+
+Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm <= cmms < cmb <= cmp` in correctness and `none < cm ~ cmms < cmb << cmp` in cost.
+
+## Suffix codes
+
+| Code | Method | Notes |
+|------|--------|-------|
+| (no `cm` bit) | `--color_match False` | Default; backward-compatible. |
+| `cm` | `mean` | Default method when `--color_match True` is given without `--color_match_method`. Also matches files produced by version 1 of the feature, so cached files are reusable. |
+| `cmms` | `meanstd` | Reinhard mean+std transfer. |
+| `cmb` | `boundary` | Per-hole local correction. |
+| `cmp` | `poisson` | `cv2.seamlessClone` per hole. |
+
+The codes go into the stage 4-6 output suffix only, so changing `color_match_method` does not invalidate cached stage 1-2 / stage 3 files.
+
+## Limitations
+
+- All four methods assume the splat view's non-hole region is faithful ground truth. If the warped output itself has artifacts (severe disocclusion stretch, depth errors), those propagate into the bias estimate.
+- `boundary` falls back to a direct copy (no correction) for holes whose ring is smaller than 100 pixels. Tiny holes inherit whatever residual bias they had.
+- `poisson` falls back to a direct copy for holes smaller than 50 pixels or touching the frame edge. OpenCV's `seamlessClone` is documented to be unreliable in those cases.
+- All methods are per-frame and do not enforce temporal consistency across frames. In practice the per-frame correction varies smoothly because SVD bias varies smoothly with content, so visible flicker is rare. If flicker appears, the most likely cause is upstream (different mask shape between frames produces different `boundary`/`poisson` corrections); fixing the mask consistency at stage 1-2 is the right place to address it.
