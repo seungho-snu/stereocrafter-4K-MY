@@ -162,6 +162,62 @@ Output files:
 
 Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm <= cmms < cmb <= cmp` in correctness and `none < cm ~ cmms < cmb << cmp` in cost.
 
+## Quantitative measurement
+
+For a per-method numeric comparison rather than eye judgement, use `tools/measure_color_match.py`. It evaluates every fused-right output against the splat (warped) view as ground truth and produces per-method scores plus diagnostic plots.
+
+```bash
+python tools/measure_color_match.py \
+    --stem CAMEL01 \
+    --outputs-dir outputs_hires_fusion \
+    --save-dir measurements/CAMEL01 \
+    --n-frames 8
+```
+
+Inputs (discovered by glob; missing files are silently skipped):
+
+```
+<stem>_stage2_4k_warped*.mp4              splat (GT, never passes through SVD)
+<stem>_stage2_4k_mask*.mp4                hole mask
+<stem>_stage5_4k_fused_right.mp4          baseline (no color_match)
+<stem>_stage5_4k_fused_right_cm.mp4       method=mean
+<stem>_stage5_4k_fused_right_cmms.mp4     method=meanstd
+<stem>_stage5_4k_fused_right_cmb.mp4      method=boundary
+<stem>_stage5_4k_fused_right_cmp.mp4      method=poisson
+```
+
+Ground truth: a fused output's non-hole region equals splat by construction (fusion uses `(1 - soft_weight) * splat` there), so non-hole ΔE is ~0 on every method and useless for comparison. The tool instead evaluates **hole pixels against a per-pixel GT built from the ring-mean splat color around each hole's connected component**. The reasoning: the splat region just outside each hole tells us what color that hole "should" be — that's the only ground truth available for the inpainted region. `--eval-region non_hole` is available for diagnostics on direct SVD outputs but uninformative on fused outputs.
+
+Outputs:
+
+```
+measurements/<stem>/
+├── summary.json           per-method per-frame metrics
+├── summary.md             human-readable comparison table
+├── chroma_vs_error.png    ΔE2000 vs splat chroma bin (the chroma-adaptive evidence)
+├── lightness_vs_error.png ΔE2000 vs splat lightness bin
+├── boundary_consistency.png  per-method boundary ΔE bar chart
+├── temporal_stability.png    per-frame ΔE mean trace
+├── error_heatmap.png      pixel-wise ΔE2000 map for a representative frame
+├── histograms.png         per-channel splat vs each method distribution
+└── ratio_chroma.png       (ΔE2000 / RGB-distance) ratio per chroma bin -- evidence that
+                           the same RGB bias is more perceptually loud in neutral regions
+```
+
+The five axes:
+
+1. **Global distribution** — per-channel Wasserstein and KL divergence between method output and ring-GT, holes only.
+2. **Pixel-wise ΔE2000** — mean/median/p95/max in CIEDE2000 (perceptually uniform), holes only.
+3. **Error by chroma/lightness** — same ΔE2000 binned by the splat's local chroma and L*; reveals where the residual error concentrates. The "neutral-color holes look red" symptom predicts a high value in the leftmost chroma bin (C* < 5) for `baseline` and `mean`/`meanstd`.
+4. **Boundary consistency** — for each hole, ΔE between the hole interior color (test) and the ring around it (splat). Lower means the seam is less visible. The strongest practical metric.
+5. **Temporal stability** — per-frame mean ΔE2000 trace. Spikes indicate per-frame correction inconsistency (flicker risk).
+
+Bonus `ratio_chroma.png`: ΔE2000 / RGB-Euclidean distance, per chroma bin. If the same RGB bias produces a higher perceptual ΔE at low chroma than at high chroma, this curve is decreasing — direct evidence that a chroma-adaptive correction is justified.
+
+Frame selection: by default the tool picks `--n-frames` (default 8) evenly spaced frames whose hole ratio is in [2%, 40%] to avoid all-background and all-hole frames. For a deterministic full-clip evaluation pass `--n-frames N` with `N` larger than the clip length and the tool will just space them across the whole video.
+
+Reading the summary table: methods are sorted by ascending mean ΔE2000. The expected ordering when everything works is `baseline > cm/mean ≈ cm/meanstd > cm/boundary ≥ cm/poisson`. `boundary` should beat `mean`/`meanstd` specifically in the low-chroma row of `chroma_vs_error.png`.
+
 ## Suffix codes
 
 | Code | Method | Notes |
