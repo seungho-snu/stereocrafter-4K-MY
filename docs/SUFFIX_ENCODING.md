@@ -41,10 +41,10 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `bk{N}` | `--blur_ksize` | `21` | Integer kernel size. | `bk31` |
 | `bs{N}` | `--blur_sigma` | `7.0` | Integer if whole, else float. | `bs10`, `bs7.5` |
 | `sd{N}` | `--soft_mask_dilate_size` | `0` (off) | Integer kernel size, **s**oft-mask **d**ilate. | `sd5` |
-| `cm` | `--color_match True --color_match_method mean` | (off) | Presence-only flag, no number. **c**olor **m**atch, mean method. | `cm` |
-| `cmms` | `--color_match True --color_match_method meanstd` | (off) | Reinhard mean+std transfer. | `cmms` |
-| `cmb` | `--color_match True --color_match_method boundary` | (off) | Per-hole ring-based local correction. | `cmb` |
-| `cmp` | `--color_match True --color_match_method poisson` | (off) | `cv2.seamlessClone` per hole. | `cmp` |
+| `cm` | `--color_match True --color_match_method mean` | (off — explicit opt-in) | Presence-only flag, no number. **c**olor **m**atch, mean method. | `cm` |
+| `cmms` | `--color_match True --color_match_method meanstd` | **default** | Reinhard mean+std transfer. **Default method** when `--color_match True` (which itself is default) and no `--color_match_method` is given. | `cmms` |
+| `cmb` | `--color_match True --color_match_method boundary` | (off — explicit opt-in) | Per-hole ring-based local correction. | `cmb` |
+| `cmp` | `--color_match True --color_match_method poisson` | (off — explicit opt-in) | `cv2.seamlessClone` per hole. | `cmp` |
 
 Default values are checked against the constants in `hires_utils.build_param_suffix()` / `build_param_suffix_v2()`.
 
@@ -58,7 +58,15 @@ Default values are checked against the constants in `hires_utils.build_param_suf
 bash run_hires_fusion.sh video.mp4
 ```
 
-Suffix: _(empty)_. Output filename: `video_final_sbs_halfwidth.mp4`.
+Suffix: `_cmms`. Output filename: `video_final_sbs_halfwidth_cmms.mp4`.
+
+The `_cmms` bit is there because `--color_match True --color_match_method meanstd` is the default; both are presence flags rather than numeric values. To get a truly empty suffix (matching the pre-default-change behavior), pass `--color_match False`:
+
+```bash
+bash run_hires_fusion.sh video.mp4 --color_match False
+```
+
+Suffix: _(empty)_. Output: `video_final_sbs_halfwidth.mp4`.
 
 ### Single override
 
@@ -66,7 +74,7 @@ Suffix: _(empty)_. Output filename: `video_final_sbs_halfwidth.mp4`.
 bash run_hires_fusion.sh video.mp4 --max_disp 30
 ```
 
-Suffix: `_md30`. Output: `video_final_sbs_halfwidth_md30.mp4`.
+Suffix: `_md30_cmms`. Output: `video_final_sbs_halfwidth_md30_cmms.mp4`.
 
 ### Multiple overrides
 
@@ -74,7 +82,7 @@ Suffix: `_md30`. Output: `video_final_sbs_halfwidth_md30.mp4`.
 bash run_hires_fusion.sh video.mp4 --max_disp 30 --zero_depth -0.1 --blur_sigma 10
 ```
 
-Suffix: `_md30_zd-10_bs10`. Output: `video_final_sbs_halfwidth_md30_zd-10_bs10.mp4`.
+Suffix: `_md30_zd-10_bs10_cmms`. Output: `video_final_sbs_halfwidth_md30_zd-10_bs10_cmms.mp4`.
 
 ### Reproducing legacy
 

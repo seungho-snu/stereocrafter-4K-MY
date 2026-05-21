@@ -517,8 +517,8 @@ def main(
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
     debug_fusion: bool = False,
-    color_match: bool = False,
-    color_match_method: str = "mean",
+    color_match: bool = True,
+    color_match_method: str = "meanstd",
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----

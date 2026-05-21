@@ -6,8 +6,8 @@ This document explains what `--color_match` does, why each of its four methods e
 
 - [The problem](#the-problem)
 - [Pipeline location](#pipeline-location)
-- [Method 1: mean (default, `cm`)](#method-1-mean-default-cm)
-- [Method 2: meanstd (`cmms`)](#method-2-meanstd-cmms)
+- [Method 1: mean (`cm`)](#method-1-mean-cm)
+- [Method 2: meanstd (default, `cmms`)](#method-2-meanstd-default-cmms)
 - [Method 3: boundary (`cmb`)](#method-3-boundary-cmb)
 - [Method 4: poisson (`cmp`)](#method-4-poisson-cmp)
 - [Decision guide](#decision-guide)
@@ -42,7 +42,7 @@ Stage 4-6:
 
 Color match runs before fusion, so the corrected inpaint flows naturally through the rest of the pipeline. It does not touch the splat view or the mask.
 
-## Method 1: mean (default, `cm`)
+## Method 1: mean (`cm`)
 
 ```
 for each frame:
@@ -57,9 +57,9 @@ Computes the per-channel bias from the non-hole region (where both views agree o
 - **Catches**: uniform bias (letterbox returns to its original near-black)
 - **Misses**: spatially varying bias (different regions of the frame have different bias magnitudes), variance bias (the spread of values changes through the VAE), boundary discontinuities
 
-This is the default because it's cheap and fixes the most obvious symptom (letterbox color shift). It also preserves all existing cached files since the suffix `cm` matches what version 1 of the feature produced.
+This was the first version of color match and is preserved for backward compatibility with files produced before `meanstd` became the default. Suffix `cm`. Use it when you specifically want the absolute simplest correction (e.g., to A/B against `meanstd`).
 
-## Method 2: meanstd (`cmms`)
+## Method 2: meanstd (default, `cmms`)
 
 Reinhard color transfer (Reinhard et al. 2001):
 
@@ -70,11 +70,11 @@ for each frame, for each channel c:
 
 Matches both the per-channel mean and standard deviation against the non-hole region of the splat view.
 
-- **Cost**: ~50 ms per 4K frame (about the same as mean)
+- **Cost**: ~50 ms per 4K frame (about the same as `mean`)
 - **Catches**: mean bias AND variance bias (color "stretches" introduced by the VAE)
 - **Misses**: spatially varying bias, boundary continuity
 
-Better than `mean` when the SVD output has a different contrast or saturation in the corrected color compared to the splat, not just a different absolute color. In practice the variance shift is usually smaller than the mean shift, so `meanstd` tends to be a marginal improvement over `mean` rather than a dramatic one.
+This is the **default method** because it's a strict superset of `mean` at the same cost: matching mean alone is a special case of matching mean+std with the std ratio fixed at 1. In practice the variance shift is usually smaller than the mean shift, so `meanstd` tends to be a marginal improvement over `mean` rather than a dramatic one, but the upside is consistent and the cost is negligible.
 
 ## Method 3: boundary (`cmb`)
 
@@ -123,12 +123,14 @@ This is the strongest method available without a learned mixer. The cost is high
 
 ## Decision guide
 
-If you're seeing:
+The default is `--color_match True --color_match_method meanstd` (`cmms` suffix). That handles the common cases well. Start there and only switch methods if you see a specific symptom that calls for something different.
 
-- **Letterbox region is the wrong color in the output**: `mean` is enough. Cheap and definitive.
-- **Hole-fill regions on neutral-color backgrounds (gray walls, white surfaces, skin) look reddish**: try `boundary`. This is the symptom that motivated adding it. If `boundary` doesn't fully resolve it, `poisson` will.
-- **Hole-fill regions have visibly different saturation or contrast from surroundings, not just hue**: try `meanstd`. The std matching catches variance bias that mean alone misses.
-- **The boundary between hole and non-hole is still visible after `boundary`**: try `poisson`. The other methods adjust the hole content; only `poisson` directly removes the discontinuity at the boundary itself.
+If after running with defaults you're seeing:
+
+- **Letterbox region is back to its original color, but hole-fill regions on neutral-color backgrounds (gray walls, white surfaces, skin) still look reddish**: switch to `boundary`. Global mean+std matches the frame-wide statistics but doesn't compensate for SVD bias that varies between hole-adjacent regions. This is the symptom that motivated `boundary`. If `boundary` doesn't fully resolve it, `poisson` will.
+- **A visible discontinuity at the boundary between hole and non-hole**: switch to `poisson`. Only `poisson` directly removes the boundary discontinuity itself; the other three methods adjust hole content but leave the seam structure unchanged.
+- **You want to A/B against the original pre-correction look**: pass `--color_match False`.
+- **You want the simplest possible correction (e.g., to verify the default is doing more than mean alone)**: switch to `mean`.
 - **All four methods leave residual artifacts**: the issue may not be VAE bias. Check whether the stage 3 grid composition introduced aliasing (try `--upscale_method lanczos` on the inpaint upsample), whether the mask is correctly aligned with the actual disocclusion (check the stage 1-2 debug grid if `--debug_dilation True`), and whether the mask boundary is too sharp for the blend (raise `--blur_sigma`).
 
 ## Sweep recipe
@@ -164,9 +166,9 @@ Open them in your video player side by side and judge by eye. For the symptoms a
 
 | Code | Method | Notes |
 |------|--------|-------|
-| (no `cm` bit) | `--color_match False` | Default; backward-compatible. |
-| `cm` | `mean` | Default method when `--color_match True` is given without `--color_match_method`. Also matches files produced by version 1 of the feature, so cached files are reusable. |
-| `cmms` | `meanstd` | Reinhard mean+std transfer. |
+| (no `cm` bit) | `--color_match False` | Pre-correction baseline. Pass `--color_match False` to get this. |
+| `cm` | `mean` | Backward-compat suffix; matches files produced by version 1 of the feature. |
+| `cmms` | `meanstd` | **Default method** when `--color_match True` is given without explicit `--color_match_method`. |
 | `cmb` | `boundary` | Per-hole local correction. |
 | `cmp` | `poisson` | `cv2.seamlessClone` per hole. |
 

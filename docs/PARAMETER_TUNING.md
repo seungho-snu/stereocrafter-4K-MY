@@ -162,7 +162,7 @@ Total: 2 Stage 1-2 runs (most expensive), 4 Stage 3 runs (medium), 8 Stage 4-6 r
 | Inpaint bleeds into clean splat area too aggressively | Blur ramp too wide | Lower `--blur_sigma` (e.g., 5) and `--blur_ksize` (e.g., 15) |
 | Tiling artifacts at 1920 stage | `--tile_num` mismatch with content scale | Try `--tile_num 3` |
 | Output looks darker / washed out near object boundaries | Depth dilation incorrectly promoting background pixels to foreground | Lower `--depth_dilate_size`, or set to `0` if not needed |
-| Letterbox / black bars show a slight red cast in the output | SVD VAE bias on neutral colors | `--color_match True` (default method `mean` is enough for letterbox) |
+| Letterbox / black bars show a slight red cast in the output | SVD VAE bias on neutral colors | Default `meanstd` already on; if disabled, pass `--color_match True` (or `--color_match_method mean` for the cheapest correction) |
 | Inpainted holes in gray / white / skin regions look reddish vs. surroundings | SVD VAE bias varies spatially; global mean shift underfits | `--color_match True --color_match_method boundary` |
 | Visible discontinuity at hole boundary even after `boundary` | Color mismatch beyond simple mean shift at the seam itself | `--color_match True --color_match_method poisson` (slow, ~5 s/frame at 4K) |
 
@@ -197,7 +197,7 @@ Cheap. Tune freely after Stage 1-2 and Stage 3 are locked:
 - [ ] `--mask_dilate_size` — pre-blur dilate (default `5`)
 - [ ] `--blur_ksize` / `--blur_sigma` — feather ramp (default `21` / `7`)
 - [ ] `--soft_mask_dilate_size` — post-blur dilate (default `0`, off)
-- [ ] `--color_match` / `--color_match_method` — SVD VAE bias correction (default off; methods: `mean` / `meanstd` / `boundary` / `poisson`)
+- [ ] `--color_match` / `--color_match_method` — SVD VAE bias correction (**default ON, method `meanstd`**; methods: `mean` / `meanstd` / `boundary` / `poisson`)
 
 A typical Stage 4-6 sweep:
 
