@@ -256,6 +256,20 @@ def stage_paths(save_dir: str, stem: str, suffix: str, suffix_456: str | None = 
         "fused_pre":         f"{base}_stage5_fused_pre{suffix_456}.mp4",
         "fusion_debug_grid": f"{base}_stage5_fusion_debug_grid{suffix_456}.mp4",
 
+        # Stage 4-6 color-match debug outputs (only written when
+        # --debug_color_match is True). These expose the inpaint_right_4k
+        # tensor immediately BEFORE and AFTER the color-match step, so the
+        # effect of each color_match_method on raw SVD bias can be measured
+        # quantitatively (vs splat in non-hole regions, where the bias is
+        # otherwise erased by fusion).
+        #
+        # cm_pre is independent of color_match_method (always the raw SVD
+        # output upsampled to 4K), so it shares the upstream suffix to allow
+        # cache sharing across method sweeps.
+        # cm_post varies with method, so it uses the full stage 4-6 suffix.
+        "cm_pre":            f"{base}_stage5_inpaint_right_4k_cm_pre{suffix}.mp4",
+        "cm_post":           f"{base}_stage5_inpaint_right_4k_cm_post{suffix_456}.mp4",
+
         # Debug log from StereoCrafter Stage 2 subprocess
         "stage3_log":  f"{base}_stage3_stderr{suffix}.log",
     }

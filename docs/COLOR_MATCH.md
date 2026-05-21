@@ -164,18 +164,67 @@ Open them in your video player side by side and judge by eye. For the symptoms a
 
 ## Quantitative measurement
 
-For a per-method numeric comparison rather than eye judgement, use `tools/measure_color_match.py`. It evaluates every fused-right output against the splat (warped) view as ground truth and produces per-method scores plus diagnostic plots.
+For a per-method numeric comparison rather than eye judgement, use `tools/measure_color_match.py`. It supports two measurement modes that evaluate different stages of the pipeline.
+
+### Two modes
+
+**`--mode fused` (default)** — measures the user-visible post-fusion outputs (`_stage5_4k_fused_right*.mp4`). The non-hole region of every fused file equals splat exactly because fusion uses `(1 - soft_weight) * splat` there, so non-hole ΔE is ~0 on every method and uninformative. The tool falls back to evaluating **hole pixels against a per-pixel GT built from the ring-mean splat color** around each hole's connected component. This is what measures seam visibility — the symptom the user sees.
+
+**`--mode raw`** — measures the inpaint_right_4k tensor DIRECTLY, before and after color_match is applied (`_stage5_inpaint_right_4k_cm_pre*.mp4` and `_stage5_inpaint_right_4k_cm_post*.mp4`). These files are only written when the pipeline is run with `--debug_color_match True`. In raw mode the non-hole region carries the full SVD/VAE bias (it hasn't been overwritten by fusion yet), so `--eval-region non_hole` becomes the meaningful evaluation: how much bias is left after each correction method, measured against splat as ground truth.
+
+Use both. `--mode raw --eval-region non_hole` answers "how much SVD bias did color_match remove?". `--mode fused` (default eval-region hole) answers "how visible is the residual seam after fusion?". The two answers are correlated but not identical -- a method can leave non-hole bias but still produce a clean seam if its boundary handling is good.
+
+### Generating the inputs
+
+For fused mode (default), the standard pipeline output already has what's needed:
 
 ```bash
+for METHOD in mean meanstd boundary poisson; do
+    bash run_hires_fusion.sh video.mp4 \
+        --only_stage 456 \
+        --color_match True \
+        --color_match_method $METHOD
+done
+bash run_hires_fusion.sh video.mp4 --only_stage 456 --color_match False  # baseline
+```
+
+For raw mode, add `--debug_color_match True` to also dump the inpaint_right_4k snapshots:
+
+```bash
+for METHOD in mean meanstd boundary poisson; do
+    bash run_hires_fusion.sh video.mp4 \
+        --only_stage 456 \
+        --color_match True \
+        --color_match_method $METHOD \
+        --debug_color_match True
+done
+```
+
+The `cm_pre.mp4` file is shared across all methods (it's the raw SVD output, identical for any color_match_method), so only one cm_pre file ends up on disk regardless of how many methods you sweep. The `cm_post.mp4` files vary with method.
+
+### Running the tool
+
+```bash
+# Fused mode (default): measure seam visibility on final outputs
 python tools/measure_color_match.py \
     --stem CAMEL01 \
     --outputs-dir outputs_hires_fusion \
-    --save-dir measurements/CAMEL01 \
+    --save-dir measurements/CAMEL01_fused \
     --n-frames 8
+
+# Raw mode: measure SVD bias remaining after correction
+python tools/measure_color_match.py \
+    --stem CAMEL01 \
+    --outputs-dir outputs_hires_fusion \
+    --save-dir measurements/CAMEL01_raw \
+    --n-frames 8 \
+    --mode raw \
+    --eval-region non_hole
 ```
 
-Inputs (discovered by glob; missing files are silently skipped):
+### Inputs (discovered by glob; missing files are silently skipped)
 
+For fused mode:
 ```
 <stem>_stage2_4k_warped*.mp4              splat (GT, never passes through SVD)
 <stem>_stage2_4k_mask*.mp4                hole mask
@@ -186,9 +235,18 @@ Inputs (discovered by glob; missing files are silently skipped):
 <stem>_stage5_4k_fused_right_cmp.mp4      method=poisson
 ```
 
-Ground truth: a fused output's non-hole region equals splat by construction (fusion uses `(1 - soft_weight) * splat` there), so non-hole ΔE is ~0 on every method and useless for comparison. The tool instead evaluates **hole pixels against a per-pixel GT built from the ring-mean splat color around each hole's connected component**. The reasoning: the splat region just outside each hole tells us what color that hole "should" be — that's the only ground truth available for the inpainted region. `--eval-region non_hole` is available for diagnostics on direct SVD outputs but uninformative on fused outputs.
+For raw mode (requires --debug_color_match):
+```
+<stem>_stage2_4k_warped*.mp4
+<stem>_stage2_4k_mask*.mp4
+<stem>_stage5_inpaint_right_4k_cm_pre*.mp4       baseline (raw SVD output)
+<stem>_stage5_inpaint_right_4k_cm_post_cm.mp4    method=mean
+<stem>_stage5_inpaint_right_4k_cm_post_cmms.mp4  method=meanstd
+<stem>_stage5_inpaint_right_4k_cm_post_cmb.mp4   method=boundary
+<stem>_stage5_inpaint_right_4k_cm_post_cmp.mp4   method=poisson
+```
 
-Outputs:
+### Outputs
 
 ```
 measurements/<stem>/
@@ -206,17 +264,23 @@ measurements/<stem>/
 
 The five axes:
 
-1. **Global distribution** — per-channel Wasserstein and KL divergence between method output and ring-GT, holes only.
-2. **Pixel-wise ΔE2000** — mean/median/p95/max in CIEDE2000 (perceptually uniform), holes only.
+1. **Global distribution** — per-channel Wasserstein and KL divergence between method output and the reference (ring-GT for hole eval, splat for non_hole eval).
+2. **Pixel-wise ΔE2000** — mean/median/p95/max in CIEDE2000 (perceptually uniform).
 3. **Error by chroma/lightness** — same ΔE2000 binned by the splat's local chroma and L*; reveals where the residual error concentrates. The "neutral-color holes look red" symptom predicts a high value in the leftmost chroma bin (C* < 5) for `baseline` and `mean`/`meanstd`.
 4. **Boundary consistency** — for each hole, ΔE between the hole interior color (test) and the ring around it (splat). Lower means the seam is less visible. The strongest practical metric.
 5. **Temporal stability** — per-frame mean ΔE2000 trace. Spikes indicate per-frame correction inconsistency (flicker risk).
 
 Bonus `ratio_chroma.png`: ΔE2000 / RGB-Euclidean distance, per chroma bin. If the same RGB bias produces a higher perceptual ΔE at low chroma than at high chroma, this curve is decreasing — direct evidence that a chroma-adaptive correction is justified.
 
-Frame selection: by default the tool picks `--n-frames` (default 8) evenly spaced frames whose hole ratio is in [2%, 40%] to avoid all-background and all-hole frames. For a deterministic full-clip evaluation pass `--n-frames N` with `N` larger than the clip length and the tool will just space them across the whole video.
+### Expected ordering
 
-Reading the summary table: methods are sorted by ascending mean ΔE2000. The expected ordering when everything works is `baseline > cm/mean ≈ cm/meanstd > cm/boundary ≥ cm/poisson`. `boundary` should beat `mean`/`meanstd` specifically in the low-chroma row of `chroma_vs_error.png`.
+For both modes, the expected ranking when everything works:
+
+```
+baseline > cm/mean ≈ cm/meanstd > cm/boundary ≥ cm/poisson
+```
+
+`boundary` should beat `mean`/`meanstd` specifically in the low-chroma row of `chroma_vs_error.png`. If the actual ordering differs from this — for example if `mean` beats `boundary` overall — that's a useful signal that the real SVD bias pattern doesn't match the assumptions behind each method.
 
 ## Suffix codes
 

@@ -519,6 +519,7 @@ def main(
     debug_fusion: bool = False,
     color_match: bool = True,
     color_match_method: str = "meanstd",
+    debug_color_match: bool = False,
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----
@@ -639,12 +640,38 @@ def main(
         # entire inpaint frame transfers the correction to hole pixels too,
         # eliminating the warm tint that otherwise looks out of place
         # against the splat background.
+
+        # If debug requested, snapshot the inpaint_right_4k tensor BEFORE
+        # color_match so the raw SVD output can be measured separately from
+        # the post-correction output. (Note: cm_pre is independent of
+        # color_match_method so it's the same file across a method sweep.)
+        if debug_color_match:
+            if skip_existing and os.path.exists(paths["cm_pre"]):
+                print(f"[stage 5 debug_cm] skip-existing: {paths['cm_pre']}")
+            else:
+                print(f"[stage 5 debug_cm] saving raw SVD output: {paths['cm_pre']}")
+                write_video_ffmpeg(paths["cm_pre"], inpaint_right_4k, fps)
+
         if color_match:
             print(f"[stage 5] color_match: ON (method={color_match_method})")
             inpaint_right_4k = _apply_color_match(
                 inpaint_right_4k, warped_4k, mask_binary,
                 method=color_match_method,
             )
+
+            # Save post-correction version for the same reason. Filename
+            # uses the full stage 4-6 suffix because the result varies with
+            # color_match_method.
+            if debug_color_match:
+                if skip_existing and os.path.exists(paths["cm_post"]):
+                    print(f"[stage 5 debug_cm] skip-existing: {paths['cm_post']}")
+                else:
+                    print(f"[stage 5 debug_cm] saving post-correction: {paths['cm_post']}")
+                    write_video_ffmpeg(paths["cm_post"], inpaint_right_4k, fps)
+        elif debug_color_match:
+            # color_match off: cm_post == cm_pre (no correction applied).
+            # Don't waste disk on a duplicate; just log it.
+            print(f"[stage 5 debug_cm] color_match=False, post == pre (no separate file)")
 
         if want_debug:
             # Compute soft weight WITHOUT soft-mask dilation (baseline)

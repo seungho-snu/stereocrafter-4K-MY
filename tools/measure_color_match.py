@@ -648,6 +648,10 @@ def write_summary_md(results, save_dir, args):
         f"# Color Match Evaluation — `{args.stem}`",
         "",
         f"- Outputs dir: `{args.outputs_dir}`",
+        f"- Mode: `{args.mode}` "
+        + ("(measuring inpaint_right_4k directly, before and after color_match)"
+           if args.mode == "raw" else
+           "(measuring post-fusion outputs, the user-visible result)"),
         f"- Frames evaluated: {args.n_frames}",
         f"- Evaluation region: `{args.eval_region}`",
         f"- Ground truth: " + (
@@ -712,13 +716,40 @@ def write_summary_json(results, save_dir):
 # =============================================================================
 # Main
 # =============================================================================
-METHODS = [
-    ("baseline", "_stage5_4k_fused_right.mp4"),
+# Two measurement modes — different input files, same axes:
+#
+#   mode=fused: measure the post-fusion outputs (the user-visible result).
+#     The non-hole region of every fused file equals splat exactly because
+#     fusion uses `(1 - soft_weight) * splat` there, so non-hole ΔE is ~0
+#     across all methods and uninformative. The only meaningful axis is
+#     the hole region vs ring-mean splat GT.
+#
+#   mode=raw: measure inpaint_right_4k DIRECTLY (the SVD output upsampled
+#     to 4K), both before and after color_match is applied. These files
+#     are only written when --debug_color_match True is passed to the
+#     pipeline. Here the non-hole region carries the full SVD/VAE bias,
+#     so per-channel mean shift and global Wasserstein become meaningful
+#     metrics for "how much bias is left after correction".
+#
+# The METHODS list below selects which set to load.
+METHODS_FUSED = [
+    ("baseline",    "_stage5_4k_fused_right.mp4"),
     ("cm/mean",     "_stage5_4k_fused_right*_cm.mp4"),
     ("cm/meanstd",  "_stage5_4k_fused_right*_cmms.mp4"),
     ("cm/boundary", "_stage5_4k_fused_right*_cmb.mp4"),
     ("cm/poisson",  "_stage5_4k_fused_right*_cmp.mp4"),
 ]
+METHODS_RAW = [
+    # raw SVD output (cm_pre) is independent of method; one file shared.
+    # We label it 'baseline' since it represents the uncorrected SVD output.
+    ("baseline",    "_stage5_inpaint_right_4k_cm_pre*.mp4"),
+    ("cm/mean",     "_stage5_inpaint_right_4k_cm_post*_cm.mp4"),
+    ("cm/meanstd",  "_stage5_inpaint_right_4k_cm_post*_cmms.mp4"),
+    ("cm/boundary", "_stage5_inpaint_right_4k_cm_post*_cmb.mp4"),
+    ("cm/poisson",  "_stage5_inpaint_right_4k_cm_post*_cmp.mp4"),
+]
+# Back-compat alias (other places in this file still reference METHODS)
+METHODS = METHODS_FUSED
 
 
 def main():
@@ -733,6 +764,14 @@ def main():
                     help="Number of representative frames to evaluate (default 8)")
     ap.add_argument("--max-frames", type=int, default=200,
                     help="Cap on total frames loaded into memory")
+    ap.add_argument("--mode", choices=["fused", "raw"], default="fused",
+                    help="Which set of inputs to evaluate. 'fused' (default) "
+                         "measures the post-fusion outputs (_stage5_4k_fused_right*). "
+                         "'raw' measures inpaint_right_4k directly before and after "
+                         "color_match -- requires the pipeline to have been run with "
+                         "--debug_color_match True. In raw mode, --eval-region "
+                         "non_hole becomes informative (it shows the bias remaining "
+                         "after correction).")
     ap.add_argument("--eval-region", choices=["hole", "non_hole"], default="hole",
                     help="Where to compute color error. 'hole' (default) uses "
                          "ring-mean splat color as per-pixel GT inside holes. "
@@ -753,12 +792,15 @@ def main():
     print(f"[load] splat: {splat_path}")
     print(f"[load] mask:  {mask_path}")
 
+    # Pick the right method set based on mode
+    methods_list = METHODS_RAW if args.mode == "raw" else METHODS_FUSED
+    print(f"[mode] {args.mode}")
+
     # Find method files
     method_paths = {}
-    for name, tail in METHODS:
-        # Exact match for baseline (no suffix), pattern match for cm/* variants
-        if name == "baseline":
-            # baseline = file without any cm suffix
+    for name, tail in methods_list:
+        if args.mode == "fused" and name == "baseline":
+            # baseline (fused mode) = fused_right file without any cm suffix
             candidates = glob.glob(os.path.join(args.outputs_dir,
                                                 f"{args.stem}_stage5_4k_fused_right*.mp4"))
             candidates = [c for c in candidates
@@ -766,12 +808,20 @@ def main():
                                      ["_cm.", "_cm_", "cmms", "cmb", "cmp"])]
             if candidates:
                 method_paths[name] = candidates[0]
+        elif args.mode == "raw" and name == "baseline":
+            # baseline (raw mode) = cm_pre file (raw SVD output before correction)
+            p = _find_file(args.outputs_dir, args.stem, tail)
+            if p:
+                method_paths[name] = p
         else:
             p = _find_file(args.outputs_dir, args.stem, tail)
             if p:
                 method_paths[name] = p
     if not method_paths:
-        raise FileNotFoundError("No fused-right files found for any method")
+        msg = f"No {args.mode}-mode input files found for stem '{args.stem}' in {args.outputs_dir}"
+        if args.mode == "raw":
+            msg += "\nHint: re-run the pipeline with --debug_color_match True to generate them."
+        raise FileNotFoundError(msg)
     print(f"[load] methods found: {list(method_paths.keys())}")
     for name, p in method_paths.items():
         print(f"  {name:14} : {p}")
@@ -788,7 +838,7 @@ def main():
 
     # Evaluate each method
     results = []
-    for name in [m[0] for m in METHODS]:
+    for name in [m[0] for m in methods_list]:
         if name not in method_paths:
             print(f"[skip] {name}: file not found")
             continue
