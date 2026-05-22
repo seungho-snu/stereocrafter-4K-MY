@@ -373,6 +373,17 @@ def _color_match_poisson(
          issues when the mask isn't centered in the crop, and the full-
          image call is reliable on 4K despite the larger working memory.
 
+      5. The return value follows the inpaint-modification convention
+         shared with mean/meanstd/boundary: it's a copy of the inpaint
+         tensor with only the hole regions altered. Earlier versions
+         returned a splat-base result, which leaked splat's letterbox
+         and other splat-internal black regions into the fused output's
+         hole areas. Now seamlessClone is called with dst=splat (so
+         Poisson's Dirichlet boundary still uses splat's color around
+         each hole, which is what makes the seam invisible), and only
+         the resulting hole pixels are pasted onto an inpaint-base
+         result.
+
     Fallback paths are tallied separately so the user can see which
     failure mode kicked in if results look unexpected.
 
@@ -394,8 +405,19 @@ def _color_match_poisson(
         inpaint_f = inpaint_video[t]
         splat_f = splat_video[t]
         mask = mask_binary_video[t]
-        # Start from splat; we'll Poisson-clone inpaint into the holes.
-        result = splat_f.copy()
+        # Start from inpaint (NOT splat). The return value of this
+        # function is consumed by fusion as `inpaint_right_4k`, so it
+        # must follow the inpaint-modification convention used by the
+        # other methods (mean/meanstd/boundary). If we started from
+        # splat, any non-zero splat letterbox or splat-internal black
+        # regions would leak through as cm/poisson's "inpaint" and
+        # appear black in the final fused output, because fusion uses
+        # `inpaint_right_4k` directly in hole regions.
+        #
+        # Poisson blending will then be applied per-hole, using splat's
+        # boundary color around each hole as the Dirichlet condition
+        # (which is what makes the seam invisible).
+        result = inpaint_f.copy()
         if mask.max() == 0:
             out[t] = result
             continue
@@ -431,8 +453,15 @@ def _color_match_poisson(
             p = (int(cx), int(cy))
 
             try:
+                # dst=splat: Poisson's Dirichlet boundary condition uses
+                # splat's color around the hole, which is what makes the
+                # seam invisible. The function returns a full-frame copy
+                # of splat with the hole region replaced by blended pixels;
+                # we then paste those hole pixels onto our inpaint-base
+                # `result` so non-hole regions remain inpaint color (the
+                # convention for inpaint_right_4k expected by fusion).
                 blended = cv2.seamlessClone(
-                    src=inpaint_f, dst=result,
+                    src=inpaint_f, dst=splat_f,
                     mask=m_single, p=p,
                     flags=cv2.NORMAL_CLONE,
                 )
@@ -453,9 +482,10 @@ def _color_match_poisson(
                 n_fallback_silent_black += 1
                 continue
 
-            # Update only the hole region. seamlessClone may make tiny
-            # edge adjustments outside the mask that we don't want to
-            # propagate; we keep the non-hole pixels at the splat color.
+            # Update only the hole region in our inpaint-base result.
+            # Non-hole pixels stay at inpaint color (which is correct: the
+            # return value is consumed as `inpaint_right_4k` by fusion,
+            # which then blends with splat using soft_weight outside holes).
             result[hole_pix] = blended[hole_pix]
             n_blended += 1
 
