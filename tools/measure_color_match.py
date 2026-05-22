@@ -35,7 +35,7 @@ The tool reads:
     <stem>_stage5_4k_fused_right_cm*.mp4      -- method=mean
     <stem>_stage5_4k_fused_right_cmms*.mp4    -- method=meanstd
     <stem>_stage5_4k_fused_right_cmb*.mp4     -- method=boundary
-    <stem>_stage5_4k_fused_right_cmp*.mp4     -- method=poisson
+    <stem>_stage5_4k_fused_right_cmp*.mp4     -- method=poisson (legacy/deprecated)
 
 If any method's file is missing it's silently skipped (so partial sweeps
 still produce a report on the methods that did finish).

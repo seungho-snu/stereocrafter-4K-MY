@@ -73,7 +73,14 @@ def build_param_suffix(
         cm     --color_match=True with method='mean'   (presence-only flag)
         cmms   --color_match=True with method='meanstd'  (Reinhard mean+std)
         cmb    --color_match=True with method='boundary' (per-hole ring stats)
-        cmp    --color_match=True with method='poisson'  (cv2.seamlessClone)
+        cmp    --color_match=True with method='poisson'  [DEPRECATED]
+               -- the poisson method has been deprecated due to per-frame
+               -- fallback-branch toggling that causes visible flicker.
+               -- The dispatcher in stage456_fusion_sbs._apply_color_match
+               -- now redirects 'poisson' to 'meanstd'. This builder still
+               -- recognizes the 'cmp' code when reading existing legacy
+               -- files, but a new request for method='poisson' will get
+               -- the 'cmms' suffix (matching the actual output content).
     """
     bits = []
     if full or max_disp != 20.0:
@@ -103,12 +110,15 @@ def build_param_suffix(
         if full or (soft_mask_dilate_size and soft_mask_dilate_size > 0):
             bits.append(f"sd{int(soft_mask_dilate_size)}")
         if full or color_match:
-            # method -> short suffix code; backward-compat: cm == cm_mean
+            # method -> short suffix code; backward-compat: cm == cm_mean.
+            # 'poisson' is deprecated; the dispatcher redirects it to
+            # 'meanstd', so the suffix here matches the actual output
+            # content (cmms) rather than the requested name.
             method_codes = {
                 "mean": "cm",
                 "meanstd": "cmms",
                 "boundary": "cmb",
-                "poisson": "cmp",
+                "poisson": "cmms",  # deprecated -> meanstd
             }
             if color_match:
                 code = method_codes.get(color_match_method.lower(), "cm")

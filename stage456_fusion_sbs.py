@@ -151,23 +151,46 @@ def _apply_color_match(
                    Best for content with spatially varying bias and the
                    "neutral-color holes look red" symptom: each hole gets
                    its own correction matched to its immediate surroundings.
-      'poisson'  - Per-hole Poisson seamless cloning (cv2.seamlessClone).
-                   Mathematically removes boundary discontinuity by solving
-                   for a gradient field that matches splat at the boundary
-                   and inpaint's gradients inside. Most accurate but slow
-                   (~3-10 sec per 4K frame depending on hole count and size).
+      'poisson'  - DEPRECATED. Per-hole Poisson seamless cloning via
+                   cv2.seamlessClone. Mathematically appealing but in
+                   practice produces temporally unstable output: frame-edge
+                   detection and silent-black detection branches toggle on
+                   and off between adjacent frames as the ForwardWarp mask
+                   shifts by 1-2 px, switching individual holes between
+                   "Poisson blended" and "direct copy fallback" paths
+                   whose hole colors differ noticeably. The resulting
+                   visible flicker outweighs the marginal ΔE improvement
+                   over `meanstd` / `boundary`. Passing `poisson` now
+                   emits a deprecation warning and silently falls back
+                   to `meanstd`. The implementation remains in this file
+                   for reference (and so that pre-existing _cmp.mp4
+                   files in outputs/ can still be inspected via the
+                   measurement tool), but it is no longer reachable
+                   through the public dispatch.
 
     Parameters
     ----------
     inpaint_video, splat_video : (N, H, W, 3) uint8
     mask_binary_video : (N, H, W) uint8 -- 0 or 255, nonzero = hole
-    method : one of 'mean', 'meanstd', 'boundary', 'poisson'
+    method : one of 'mean', 'meanstd', 'boundary'.
+             'poisson' is accepted for backward compatibility but
+             redirects to 'meanstd' with a warning.
 
     Returns
     -------
     (N, H, W, 3) uint8 -- bias-corrected inpaint
     """
     method = method.lower()
+    if method == "poisson":
+        # Deprecated: see docstring for why. Redirect to meanstd, which
+        # is the default and has been shown to match GT comparably on
+        # measured 4K footage without the flicker problem.
+        print("[stage 5] WARNING: --color_match_method poisson is deprecated "
+              "(temporal flicker from per-frame fallback branch toggling). "
+              "Falling back to 'meanstd'. Pass --color_match_method meanstd "
+              "explicitly to silence this warning.")
+        method = "meanstd"
+
     if method == "mean":
         return _color_match_mean(inpaint_video, splat_video,
                                   mask_binary_video, min_non_hole_ratio)
@@ -177,12 +200,9 @@ def _apply_color_match(
     elif method == "boundary":
         return _color_match_boundary(inpaint_video, splat_video,
                                       mask_binary_video)
-    elif method == "poisson":
-        return _color_match_poisson(inpaint_video, splat_video,
-                                     mask_binary_video)
     else:
         raise ValueError(f"unknown color_match method: {method!r}. "
-                         f"Choose from: mean, meanstd, boundary, poisson")
+                         f"Choose from: mean, meanstd, boundary")
 
 
 def _color_match_mean(
@@ -340,7 +360,32 @@ def _color_match_poisson(
     mask_binary_video: np.ndarray,
     min_hole_pixels: int = 50,
 ) -> np.ndarray:
-    """Per-hole Poisson seamless cloning via cv2.seamlessClone (NORMAL_CLONE).
+    """[DEPRECATED] Per-hole Poisson seamless cloning via cv2.seamlessClone.
+
+    NOT REACHED through the public dispatcher anymore -- _apply_color_match
+    redirects 'poisson' to 'meanstd' with a deprecation warning. The
+    implementation is kept here for two reasons:
+
+      1. Pre-existing `_stage5_4k_fused_right_cmp.mp4` files in users'
+         output directories are still loadable by the measurement tool;
+         that tool's expected method list keeps `cm/poisson` as a slot
+         so those legacy files don't silently disappear from comparison
+         reports.
+
+      2. Reference for the four-failure-mode workaround pattern around
+         cv2.seamlessClone. If a future approach uses Poisson in a more
+         frame-stable way (e.g. with mask hysteresis across frames or a
+         temporally smoothed Dirichlet boundary), this code documents
+         the OpenCV pitfalls already mapped out.
+
+    Why deprecated: the per-frame fallback branches (frame-edge,
+    silent-black, opencv-exception) toggle on and off between adjacent
+    frames as the ForwardWarp mask shifts by 1-2 px. Holes near the
+    frame edge in particular alternate between "Poisson blended" and
+    "direct inpaint copy" paths whose hole colors differ noticeably,
+    producing visible flicker. The marginal ΔE advantage over meanstd
+    and boundary on real 4K footage (measured ~0.5 vs ~1.2-1.9 in
+    favorable cases) is not worth the temporal instability.
 
     For each connected component of the mask, the hole region is replaced
     using gradient-domain blending so the boundary matches splat exactly

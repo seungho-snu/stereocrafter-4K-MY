@@ -9,7 +9,7 @@ This document explains what `--color_match` does, why each of its four methods e
 - [Method 1: mean (`cm`)](#method-1-mean-cm)
 - [Method 2: meanstd (default, `cmms`)](#method-2-meanstd-default-cmms)
 - [Method 3: boundary (`cmb`)](#method-3-boundary-cmb)
-- [Method 4: poisson (`cmp`)](#method-4-poisson-cmp)
+- [Method 4: poisson (`cmp`) — DEPRECATED](#method-4-poisson-cmp--deprecated)
 - [Decision guide](#decision-guide)
 - [Sweep recipe](#sweep-recipe)
 - [Suffix codes](#suffix-codes)
@@ -99,7 +99,25 @@ This is the method that solves the most common real-world symptom. The intuition
 
 In a controlled test scene where SVD bias is `R+20` in a gray region and `R+3` in an adjacent red region, `mean` over-corrects the gray hole (residual `R+5` red cast) while `boundary` brings it to exact neutral.
 
-## Method 4: poisson (`cmp`)
+## Method 4: poisson (`cmp`) — DEPRECATED
+
+> **Status (May 2026)**: This method has been deprecated. Passing
+> `--color_match_method poisson` now emits a warning and redirects to
+> `meanstd`. The implementation remains in the codebase but is no longer
+> reachable through the public dispatcher. Legacy `*_cmp.mp4` files in
+> output directories can still be inspected via the measurement tool.
+>
+> **Why deprecated**: cv2.seamlessClone's per-hole behavior is not
+> temporally stable. As the ForwardWarp mask shifts by 1-2 px between
+> adjacent frames, individual holes alternate between three fallback
+> branches (frame-edge, silent-black, cv2.error) and the real
+> Poisson-blended branch. The hole colors produced by these paths
+> differ noticeably, so the output flickers at the per-frame fallback
+> boundary. The marginal ΔE improvement over `meanstd` and `boundary`
+> on measured 4K footage (~0.5 vs ~1.2-1.9 ΔE2000) does not justify
+> the flicker, and the cost (~3-10 s/frame at 4K) was already a
+> deterrent. The section below documents what the method did for
+> reference.
 
 Per-hole Poisson seamless cloning via OpenCV:
 
@@ -108,18 +126,18 @@ for each hole:
     result = cv2.seamlessClone(
         src=inpaint, dst=splat,
         mask=hole_mask,
-        p=hole_centroid,
+        p=distance_transform_argmax(hole_mask),
         flags=cv2.NORMAL_CLONE,
     )
 ```
 
-Poisson blending (Pérez et al. 2003) solves a partial differential equation that produces an image which matches the splat color exactly at the hole boundary AND preserves the inpaint's internal gradient field. The result is mathematically seamless: no visible discontinuity at the boundary, with the inpaint's details still present inside.
+Poisson blending (Pérez et al. 2003) solves a partial differential equation that produces an image which matches the splat color exactly at the hole boundary AND preserves the inpaint's internal gradient field. The result is mathematically seamless on a single frame: no visible discontinuity at the boundary, with the inpaint's details still present inside.
 
-- **Cost**: ~3-10 seconds per 4K frame depending on hole count and total hole area. For a 100-frame test clip, expect 8-20 minutes on CPU. Scales linearly with the bounding box area of all holes combined.
-- **Catches**: exact boundary color match, gradient continuity, all the cases the other three methods miss
-- **Misses**: very small holes can over-smooth; holes touching the frame edge are skipped with a direct copy fallback
+The temporal stability issue is not fixable with the per-frame algorithm alone — a robust replacement would need either temporally smoothed mask geometry upstream (e.g. float coverage propagation from stage 1-2 to remove the 1-2 px binary toggling) or per-hole tracking across frames to lock each hole to a single fallback path for its lifetime.
 
-This is the strongest method available without a learned mixer. The cost is high enough that you probably want to use it only after a sweep has confirmed it's strictly better than `boundary`. For final renders rather than iterative tuning.
+- **Cost** (was): ~3-10 seconds per 4K frame depending on hole count and total hole area.
+- **Catches** (was): exact boundary color match on a single frame.
+- **Misses**: temporal stability — see above. Also very small holes (over-smoothed), and frame-edge holes (Dirichlet boundary degenerate).
 
 ## Decision guide
 
@@ -127,19 +145,19 @@ The default is `--color_match True --color_match_method meanstd` (`cmms` suffix)
 
 If after running with defaults you're seeing:
 
-- **Letterbox region is back to its original color, but hole-fill regions on neutral-color backgrounds (gray walls, white surfaces, skin) still look reddish**: switch to `boundary`. Global mean+std matches the frame-wide statistics but doesn't compensate for SVD bias that varies between hole-adjacent regions. This is the symptom that motivated `boundary`. If `boundary` doesn't fully resolve it, `poisson` will.
-- **A visible discontinuity at the boundary between hole and non-hole**: switch to `poisson`. Only `poisson` directly removes the boundary discontinuity itself; the other three methods adjust hole content but leave the seam structure unchanged.
+- **Letterbox region is back to its original color, but hole-fill regions on neutral-color backgrounds (gray walls, white surfaces, skin) still look reddish**: switch to `boundary`. Global mean+std matches the frame-wide statistics but doesn't compensate for SVD bias that varies between hole-adjacent regions. This is the symptom that motivated `boundary`.
+- **A visible discontinuity at the boundary between hole and non-hole**: try wider feather first (`--mask_dilate_size`, `--blur_ksize`, `--soft_mask_dilate_size`) before reaching for a stronger color method. If the discontinuity persists after a wide feather, the cause may be a brightness step (ΔL\* in CIELAB) rather than a chroma step, which the current methods (RGB-channel based) cannot fully eliminate. A future Lab-space boundary correction is the right direction.
 - **You want to A/B against the original pre-correction look**: pass `--color_match False`.
 - **You want the simplest possible correction (e.g., to verify the default is doing more than mean alone)**: switch to `mean`.
-- **All four methods leave residual artifacts**: the issue may not be VAE bias. Check whether the stage 3 grid composition introduced aliasing (try `--upscale_method lanczos` on the inpaint upsample), whether the mask is correctly aligned with the actual disocclusion (check the stage 1-2 debug grid if `--debug_dilation True`), and whether the mask boundary is too sharp for the blend (raise `--blur_sigma`).
+- **All three methods leave residual artifacts**: the issue may not be VAE bias. Check whether the stage 3 grid composition introduced aliasing (try `--upscale_method lanczos` on the inpaint upsample), whether the mask is correctly aligned with the actual disocclusion (check the stage 1-2 debug grid if `--debug_dilation True`), and whether the mask boundary is too sharp for the blend (raise `--blur_sigma`).
 
 ## Sweep recipe
 
-Because all four methods affect only stage 4-6, a method sweep does NOT reinvalidate the upstream cache (stage 1-2 and stage 3 outputs). Each method run takes only the stage 4-6 work, which is CPU-bound and fast for the first three methods, slower for `poisson`.
+Because the active methods (mean / meanstd / boundary) affect only stage 4-6, a method sweep does NOT reinvalidate the upstream cache (stage 1-2 and stage 3 outputs). Each method run takes only the stage 4-6 work, which is CPU-bound and fast.
 
 ```bash
-# Run all four methods + the baseline (no color_match)
-for METHOD in mean meanstd boundary poisson; do
+# Run all three methods + the baseline (no color_match)
+for METHOD in mean meanstd boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \
@@ -157,10 +175,9 @@ Output files:
 <stem>_final_sbs_halfwidth_cm.mp4       # method=mean
 <stem>_final_sbs_halfwidth_cmms.mp4     # method=meanstd
 <stem>_final_sbs_halfwidth_cmb.mp4      # method=boundary
-<stem>_final_sbs_halfwidth_cmp.mp4      # method=poisson
 ```
 
-Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm <= cmms < cmb <= cmp` in correctness and `none < cm ~ cmms < cmb << cmp` in cost.
+Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm ≤ cmms ≤ cmb` in correctness on hole regions, with `cmms` and `cmb` very close on most clips. `cmb` becomes more useful when SVD bias varies spatially within a frame.
 
 ## Quantitative measurement
 
@@ -179,7 +196,7 @@ Use both. `--mode raw --eval-region non_hole` answers "how much SVD bias did col
 For fused mode (default), the standard pipeline output already has what's needed:
 
 ```bash
-for METHOD in mean meanstd boundary poisson; do
+for METHOD in mean meanstd boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \
@@ -191,7 +208,7 @@ bash run_hires_fusion.sh video.mp4 --only_stage 456 --color_match False  # basel
 For raw mode, add `--debug_color_match True` to also dump the inpaint_right_4k snapshots:
 
 ```bash
-for METHOD in mean meanstd boundary poisson; do
+for METHOD in mean meanstd boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \
@@ -232,7 +249,7 @@ For fused mode:
 <stem>_stage5_4k_fused_right_cm.mp4       method=mean
 <stem>_stage5_4k_fused_right_cmms.mp4     method=meanstd
 <stem>_stage5_4k_fused_right_cmb.mp4      method=boundary
-<stem>_stage5_4k_fused_right_cmp.mp4      method=poisson
+<stem>_stage5_4k_fused_right_cmp.mp4      method=poisson (legacy; deprecated)
 ```
 
 For raw mode (requires --debug_color_match):
@@ -243,7 +260,7 @@ For raw mode (requires --debug_color_match):
 <stem>_stage5_inpaint_right_4k_cm_post_cm.mp4    method=mean
 <stem>_stage5_inpaint_right_4k_cm_post_cmms.mp4  method=meanstd
 <stem>_stage5_inpaint_right_4k_cm_post_cmb.mp4   method=boundary
-<stem>_stage5_inpaint_right_4k_cm_post_cmp.mp4   method=poisson
+<stem>_stage5_inpaint_right_4k_cm_post_cmp.mp4   method=poisson (legacy; deprecated)
 ```
 
 ### Outputs
@@ -277,10 +294,12 @@ Bonus `ratio_chroma.png`: ΔE2000 / RGB-Euclidean distance, per chroma bin. If t
 For both modes, the expected ranking when everything works:
 
 ```
-baseline > cm/mean ≈ cm/meanstd > cm/boundary ≥ cm/poisson
+baseline > cm/mean ≈ cm/meanstd ≥ cm/boundary
 ```
 
 `boundary` should beat `mean`/`meanstd` specifically in the low-chroma row of `chroma_vs_error.png`. If the actual ordering differs from this — for example if `mean` beats `boundary` overall — that's a useful signal that the real SVD bias pattern doesn't match the assumptions behind each method.
+
+The legacy `cm/poisson` slot in the measurement tool is kept so pre-existing `*_cmp.mp4` files from earlier runs still appear in the comparison report when they exist on disk. Production runs no longer produce new `_cmp.mp4` files because `--color_match_method poisson` now redirects to `meanstd`.
 
 ## Suffix codes
 
@@ -290,7 +309,7 @@ baseline > cm/mean ≈ cm/meanstd > cm/boundary ≥ cm/poisson
 | `cm` | `mean` | Backward-compat suffix; matches files produced by version 1 of the feature. |
 | `cmms` | `meanstd` | **Default method** when `--color_match True` is given without explicit `--color_match_method`. |
 | `cmb` | `boundary` | Per-hole local correction. |
-| `cmp` | `poisson` | `cv2.seamlessClone` per hole. |
+| `cmp` | `poisson` | **DEPRECATED**; passing `poisson` now redirects to `meanstd` (output suffix becomes `cmms`). Reading older `_cmp.mp4` files is still supported by the measurement tool. |
 
 The codes go into the stage 4-6 output suffix only, so changing `color_match_method` does not invalidate cached stage 1-2 / stage 3 files.
 
@@ -298,5 +317,4 @@ The codes go into the stage 4-6 output suffix only, so changing `color_match_met
 
 - All four methods assume the splat view's non-hole region is faithful ground truth. If the warped output itself has artifacts (severe disocclusion stretch, depth errors), those propagate into the bias estimate.
 - `boundary` falls back to a direct copy (no correction) for holes whose ring is smaller than 100 pixels. Tiny holes inherit whatever residual bias they had.
-- `poisson` falls back to a direct copy for holes smaller than 50 pixels or touching the frame edge. OpenCV's `seamlessClone` is documented to be unreliable in those cases.
-- All methods are per-frame and do not enforce temporal consistency across frames. In practice the per-frame correction varies smoothly because SVD bias varies smoothly with content, so visible flicker is rare. If flicker appears, the most likely cause is upstream (different mask shape between frames produces different `boundary`/`poisson` corrections); fixing the mask consistency at stage 1-2 is the right place to address it.
+- All methods are per-frame and do not enforce temporal consistency across frames. In practice the per-frame correction varies smoothly because SVD bias varies smoothly with content, so visible flicker is rare with `mean` / `meanstd` / `boundary`. The previous `poisson` method did exhibit flicker because its per-hole fallback branches toggled between adjacent frames as the ForwardWarp mask shifted by 1-2 px; that's the reason it was deprecated. If you do see flicker with the active methods, the most likely upstream cause is the binary mask threshold in stage 1-2 (`occ > 0.5`) producing different hole shapes between frames; investigating a float-coverage propagation path through stage 1-2 to stage 4-6 would address it at the root.

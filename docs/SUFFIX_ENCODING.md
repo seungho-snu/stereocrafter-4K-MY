@@ -44,7 +44,7 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `cm` | `--color_match True --color_match_method mean` | (off — explicit opt-in) | Presence-only flag, no number. **c**olor **m**atch, mean method. | `cm` |
 | `cmms` | `--color_match True --color_match_method meanstd` | **default** | Reinhard mean+std transfer. **Default method** when `--color_match True` (which itself is default) and no `--color_match_method` is given. | `cmms` |
 | `cmb` | `--color_match True --color_match_method boundary` | (off — explicit opt-in) | Per-hole ring-based local correction. | `cmb` |
-| `cmp` | `--color_match True --color_match_method poisson` | (off — explicit opt-in) | `cv2.seamlessClone` per hole. | `cmp` |
+| `cmp` | `--color_match True --color_match_method poisson` | (off — DEPRECATED) | `cv2.seamlessClone` per hole. **DEPRECATED** May 2026 due to per-frame fallback-branch toggling causing visible temporal flicker. Passing `poisson` now redirects to `meanstd` and the suffix becomes `cmms`. The `cmp` code is retained only to match pre-existing legacy files in users' output directories. | `cmp` |
 
 Default values are checked against the constants in `hires_utils.build_param_suffix()` / `build_param_suffix_v2()`.
 

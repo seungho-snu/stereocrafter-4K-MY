@@ -164,7 +164,7 @@ Total: 2 Stage 1-2 runs (most expensive), 4 Stage 3 runs (medium), 8 Stage 4-6 r
 | Output looks darker / washed out near object boundaries | Depth dilation incorrectly promoting background pixels to foreground | Lower `--depth_dilate_size`, or set to `0` if not needed |
 | Letterbox / black bars show a slight red cast in the output | SVD VAE bias on neutral colors | Default `meanstd` already on; if disabled, pass `--color_match True` (or `--color_match_method mean` for the cheapest correction) |
 | Inpainted holes in gray / white / skin regions look reddish vs. surroundings | SVD VAE bias varies spatially; global mean shift underfits | `--color_match True --color_match_method boundary` |
-| Visible discontinuity at hole boundary even after `boundary` | Color mismatch beyond simple mean shift at the seam itself | `--color_match True --color_match_method poisson` (slow, ~5 s/frame at 4K) |
+| Visible discontinuity at hole boundary even after `boundary` | Boundary likely has a brightness step (ΔL\* in CIELAB) that the RGB-channel methods don't fully eliminate | Widen the feather (`--mask_dilate_size`, `--blur_ksize`, `--soft_mask_dilate_size`); also try `--upscale_method lanczos` to rule out a stage 3 upsample aliasing source. A Lab-space boundary correction is the right long-term direction. The previous `poisson` method, which used to be suggested here, has been deprecated for temporal flicker reasons (see [`COLOR_MATCH.md`](COLOR_MATCH.md)). |
 
 For the precise mechanism behind each knob, see the [README Hi-res Fusion section](../README.md#-hi-res-fusion-4k) and especially the "4 dilation knobs" subsection.
 
@@ -197,7 +197,7 @@ Cheap. Tune freely after Stage 1-2 and Stage 3 are locked:
 - [ ] `--mask_dilate_size` — pre-blur dilate (default `5`)
 - [ ] `--blur_ksize` / `--blur_sigma` — feather ramp (default `21` / `7`)
 - [ ] `--soft_mask_dilate_size` — post-blur dilate (default `0`, off)
-- [ ] `--color_match` / `--color_match_method` — SVD VAE bias correction (**default ON, method `meanstd`**; methods: `mean` / `meanstd` / `boundary` / `poisson`)
+- [ ] `--color_match` / `--color_match_method` — SVD VAE bias correction (**default ON, method `meanstd`**; methods: `mean` / `meanstd` / `boundary`. `poisson` is deprecated and redirects to `meanstd`.)
 
 A typical Stage 4-6 sweep:
 
