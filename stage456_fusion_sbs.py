@@ -342,24 +342,52 @@ def _color_match_poisson(
 ) -> np.ndarray:
     """Per-hole Poisson seamless cloning via cv2.seamlessClone (NORMAL_CLONE).
 
-    For each connected component of the mask:
-      cv2.seamlessClone(src=inpaint, dst=splat, mask=hole, center=centroid,
-                        flags=cv2.NORMAL_CLONE)
+    For each connected component of the mask, the hole region is replaced
+    using gradient-domain blending so the boundary matches splat exactly
+    while preserving the inpaint's gradient field inside.
 
-    Poisson blending matches the splat color at the hole boundary exactly
-    while preserving the inpaint's gradient field inside, producing a
-    mathematically seamless join. Most accurate of the four methods but
-    several seconds per 4K frame depending on hole count/size.
+    Implementation notes (why this isn't a one-line call):
 
-    Note: cv2.seamlessClone has a hard runtime cost roughly proportional
-    to the hole bounding box area; very small holes (<min_hole_pixels)
-    fall back to mean shift to avoid edge-case crashes in OpenCV.
+      1. The naive call -- pass full src/dst/mask plus the geometric mean
+         of mask pixels as the centroid -- breaks for concave (e.g.
+         U-shaped) holes because the geometric mean falls outside the
+         mask. cv2.seamlessClone then computes a wrong destination ROI
+         and either crashes (cv2.error) or silently returns a black
+         result. We use the distance-transform argmax instead -- the
+         pixel deepest inside the hole, guaranteed to be inside the mask.
+
+      2. cv2.seamlessClone has known failure modes that DON'T raise:
+         the function can return an output whose hole region is filled
+         with zeros even though src wasn't zero. This shows up
+         occasionally on real 4K footage with non-trivial hole shapes.
+         We sanity-check each blend's hole region and fall back to a
+         direct inpaint copy if the result looks like the silent-black
+         bug fired.
+
+      3. Holes touching the frame edge are mathematically degenerate
+         for Poisson (one side of the Dirichlet boundary is missing).
+         We detect this up front and use the direct-copy fallback.
+
+      4. Full-image src/dst/mask are passed rather than cropping to the
+         hole bounding box. Crop-based calls have their own ROI assertion
+         issues when the mask isn't centered in the crop, and the full-
+         image call is reliable on 4K despite the larger working memory.
+
+    Fallback paths are tallied separately so the user can see which
+    failure mode kicked in if results look unexpected.
+
+    Cost: a few seconds per 4K frame depending on hole count and size.
     """
     N, H, W = mask_binary_video.shape
     out = np.empty_like(inpaint_video)
 
     n_blended = 0
+    n_fallback_edge = 0
+    n_fallback_silent_black = 0
+    n_fallback_exception = 0
+    n_fallback_small = 0
     n_total = 0
+
     import time
     t0 = time.time()
     for t in range(N):
@@ -376,31 +404,72 @@ def _color_match_poisson(
         for lid in range(1, n_labels):
             hole_pix = labels == lid
             n_total += 1
-            if hole_pix.sum() < min_hole_pixels:
-                # Too small for seamlessClone; just copy inpaint pixels
+
+            n_px = int(hole_pix.sum())
+            if n_px < min_hole_pixels:
+                # Too small for Poisson; just copy inpaint pixels.
                 result[hole_pix] = inpaint_f[hole_pix]
+                n_fallback_small += 1
                 continue
-            # Compute centroid
+
+            # Frame-edge check: Poisson is degenerate when the hole
+            # touches a frame boundary because one side of the Dirichlet
+            # condition is missing.
             ys, xs = np.where(hole_pix)
-            cy, cx = int(round(ys.mean())), int(round(xs.mean()))
-            # seamlessClone needs the mask in uint8, 255 inside, 0 outside
-            m = (hole_pix.astype(np.uint8) * 255)
+            if (ys.min() == 0 or xs.min() == 0
+                    or ys.max() == H - 1 or xs.max() == W - 1):
+                result[hole_pix] = inpaint_f[hole_pix]
+                n_fallback_edge += 1
+                continue
+
+            # Distance-transform centroid: the pixel deepest inside the
+            # hole. Guaranteed to be inside the mask even for concave
+            # (U-shaped) hole geometries. Geometric mean fails on those.
+            m_single = (hole_pix.astype(np.uint8) * 255)
+            dt = cv2.distanceTransform(m_single, cv2.DIST_L2, 3)
+            cy, cx = np.unravel_index(np.argmax(dt), dt.shape)
+            p = (int(cx), int(cy))
+
             try:
-                result = cv2.seamlessClone(
+                blended = cv2.seamlessClone(
                     src=inpaint_f, dst=result,
-                    mask=m, p=(cx, cy),
+                    mask=m_single, p=p,
                     flags=cv2.NORMAL_CLONE,
                 )
-                n_blended += 1
-            except cv2.error as e:
-                # Fall back to direct copy if OpenCV rejects (e.g. hole touches frame edge)
+            except cv2.error:
+                # Defensive: OpenCV raises on certain mask geometries
+                # despite the precautions above. Direct-copy fallback.
                 result[hole_pix] = inpaint_f[hole_pix]
+                n_fallback_exception += 1
+                continue
+
+            # Silent-black sanity check. If the blended hole region is
+            # essentially zero while the source wasn't, OpenCV produced
+            # garbage. Fall back to direct copy.
+            blended_hole = blended[hole_pix]
+            src_hole = inpaint_f[hole_pix]
+            if blended_hole.size > 0 and blended_hole.max() < 5 and src_hole.max() >= 5:
+                result[hole_pix] = inpaint_f[hole_pix]
+                n_fallback_silent_black += 1
+                continue
+
+            # Update only the hole region. seamlessClone may make tiny
+            # edge adjustments outside the mask that we don't want to
+            # propagate; we keep the non-hole pixels at the splat color.
+            result[hole_pix] = blended[hole_pix]
+            n_blended += 1
 
         out[t] = result
 
     elapsed = time.time() - t0
     print(f"[stage 5 cm/poisson] {n_blended}/{n_total} holes Poisson-blended "
-          f"across {N} frames in {elapsed:.1f}s ({elapsed/max(N,1):.2f}s/frame)")
+          f"in {elapsed:.1f}s ({elapsed/max(N,1):.2f}s/frame)")
+    if n_fallback_edge or n_fallback_silent_black or n_fallback_exception or n_fallback_small:
+        print(f"[stage 5 cm/poisson] fallbacks: "
+              f"frame-edge={n_fallback_edge}, "
+              f"silent-black={n_fallback_silent_black}, "
+              f"opencv-exception={n_fallback_exception}, "
+              f"too-small={n_fallback_small}")
     return out
 
 
