@@ -224,6 +224,56 @@ def axis2_pixel_error(splat_rgb, test_rgb, eval_mask, ref_rgb=None):
     return stats, de
 
 
+def axis2b_lab_channels(splat_rgb, test_rgb, eval_mask, ref_rgb=None):
+    """Per-channel CIELAB error: separate ΔL*, Δa*, Δb* stats.
+
+    Splits ΔE into perceptually meaningful axes:
+      ΔL*  -- lightness step (brightness mismatch at hole boundary)
+      Δa*  -- red-green chroma step
+      Δb*  -- blue-yellow chroma step
+      ΔC*  -- chroma magnitude difference (sqrt(a²+b²) of test vs ref)
+
+    For diagnosing whether residual seam visibility is from lightness
+    (which RGB-channel methods don't fully fix) or chroma.
+
+    Returns mean and signed-mean per channel (signed-mean preserves
+    direction: positive Δb* = test is more yellow than reference).
+    """
+    if ref_rgb is None:
+        ref_rgb = splat_rgb
+    ref_lab = _rgb_to_lab(ref_rgb)
+    test_lab = _rgb_to_lab(test_rgb)
+
+    dL = test_lab[..., 0] - ref_lab[..., 0]
+    da = test_lab[..., 1] - ref_lab[..., 1]
+    db = test_lab[..., 2] - ref_lab[..., 2]
+    ref_chroma = np.sqrt(ref_lab[..., 1]**2 + ref_lab[..., 2]**2)
+    test_chroma = np.sqrt(test_lab[..., 1]**2 + test_lab[..., 2]**2)
+    dC = test_chroma - ref_chroma
+
+    dL_eval = dL[eval_mask]
+    da_eval = da[eval_mask]
+    db_eval = db[eval_mask]
+    dC_eval = dC[eval_mask]
+
+    if len(dL_eval) == 0:
+        return {k: 0.0 for k in ("L_signed_mean", "L_abs_mean",
+                                  "a_signed_mean", "a_abs_mean",
+                                  "b_signed_mean", "b_abs_mean",
+                                  "C_signed_mean", "C_abs_mean")}
+
+    return {
+        "L_signed_mean": float(dL_eval.mean()),
+        "L_abs_mean": float(np.abs(dL_eval).mean()),
+        "a_signed_mean": float(da_eval.mean()),
+        "a_abs_mean": float(np.abs(da_eval).mean()),
+        "b_signed_mean": float(db_eval.mean()),
+        "b_abs_mean": float(np.abs(db_eval).mean()),
+        "C_signed_mean": float(dC_eval.mean()),
+        "C_abs_mean": float(np.abs(dC_eval).mean()),
+    }
+
+
 # =============================================================================
 # Axis 3: Error vs chroma / lightness
 # =============================================================================
@@ -387,7 +437,7 @@ def axis_bonus_visibility_ratio(splat_rgb, test_rgb, eval_mask, ref_rgb=None):
 # Per-method, per-frame evaluation
 # =============================================================================
 def evaluate_method(splat_video, mask_video, test_video, frame_indices, method_name,
-                    eval_region="hole"):
+                    eval_region="hole", row_range=None, col_range=None):
     """Run all axes for one method across selected frames.
 
     eval_region: 'hole' or 'non_hole'.
@@ -397,6 +447,9 @@ def evaluate_method(splat_video, mask_video, test_video, frame_indices, method_n
       - 'hole' (default): builds a per-pixel GT from the ring-mean splat
         color around each hole's connected component, and compares test vs
         that GT. This is what actually measures color match quality.
+
+    row_range: (r0, r1) tuple or None. If given, restricts eval to those rows.
+    col_range: (c0, c1) tuple or None. If given, restricts eval to those cols.
 
     Returns per-frame results and the aggregated summary.
     """
@@ -413,22 +466,30 @@ def evaluate_method(splat_video, mask_video, test_video, frame_indices, method_n
         if eval_region == "non_hole":
             eval_mask = non_hole
             ref_rgb = splat
-            valid_count = int(non_hole.sum())
         else:
             # Build ring-mean GT for each hole's connected component
             ring_gt, ring_valid = _build_ring_gt(splat, mask)
             eval_mask = hole & ring_valid
             ref_rgb = ring_gt
-            valid_count = int(eval_mask.sum())
 
+        # Apply optional row/col restriction
+        if row_range is not None or col_range is not None:
+            roi = np.zeros_like(eval_mask, dtype=bool)
+            r0, r1 = row_range if row_range else (0, eval_mask.shape[0])
+            c0, c1 = col_range if col_range else (0, eval_mask.shape[1])
+            roi[r0:r1, c0:c1] = True
+            eval_mask = eval_mask & roi
+
+        valid_count = int(eval_mask.sum())
         if valid_count < 100:
             print(f"  [{method_name} frame {fi}] eval region too small ({valid_count}), skipping")
             continue
 
         a1 = axis1_distribution(splat, test, eval_mask, ref_rgb=ref_rgb)
         a2_stats, de_map = axis2_pixel_error(splat, test, eval_mask, ref_rgb=ref_rgb)
+        a2b = axis2b_lab_channels(splat, test, eval_mask, ref_rgb=ref_rgb)
         a3 = axis3_by_chroma_lightness(splat, test, eval_mask, ref_rgb=ref_rgb)
-        # axis4 measures boundary directly (always hole-aware)
+        # axis4 measures boundary directly (always hole-aware, ignores row/col)
         a4 = axis4_boundary(test, splat, (mask > 127).astype(np.uint8) * 255)
         # bonus visibility ratio measured over eval region
         ab = axis_bonus_visibility_ratio(splat, test, eval_mask, ref_rgb=ref_rgb)
@@ -438,6 +499,7 @@ def evaluate_method(splat_video, mask_video, test_video, frame_indices, method_n
             "eval_pixels": valid_count,
             **a1,
             **a2_stats,
+            **a2b,
             "chroma_de_means": a3["chroma_de_means"],
             "chroma_counts": a3["chroma_counts"],
             "chroma_edges": a3["chroma_edges"],
@@ -461,6 +523,11 @@ def evaluate_method(splat_video, mask_video, test_video, frame_indices, method_n
         "kl_R", "kl_G", "kl_B",
         "deltaE_mean", "deltaE_median", "deltaE_p95", "deltaE_p99", "deltaE_max",
         "boundary_de_mean", "boundary_de_median", "boundary_de_max",
+        # Lab channel breakdown
+        "L_signed_mean", "L_abs_mean",
+        "a_signed_mean", "a_abs_mean",
+        "b_signed_mean", "b_abs_mean",
+        "C_signed_mean", "C_abs_mean",
     ]
     agg = {k: float(np.mean([f[k] for f in per_frame])) for k in keys_scalar}
     agg["n_frames"] = len(per_frame)
@@ -641,6 +708,50 @@ def make_plots(results, save_dir, splat_video, mask_video, frame_indices):
         fig.savefig(os.path.join(save_dir, "error_heatmap.png"), dpi=110, bbox_inches="tight")
         plt.close(fig)
 
+    # --- Lab channel breakdown bar chart ---
+    # Per-method, signed mean ΔL*, Δa*, Δb*. Positive ΔL* means test is
+    # brighter than reference; positive Δb* means test is more yellow; etc.
+    # Reveals whether residual error is mostly brightness or mostly chroma.
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    method_names = [r["method"] for r in results if r["frames"]]
+    Ls = [r["aggregate"]["L_signed_mean"] for r in results if r["frames"]]
+    as_ = [r["aggregate"]["a_signed_mean"] for r in results if r["frames"]]
+    bs = [r["aggregate"]["b_signed_mean"] for r in results if r["frames"]]
+    L_abs = [r["aggregate"]["L_abs_mean"] for r in results if r["frames"]]
+    a_abs = [r["aggregate"]["a_abs_mean"] for r in results if r["frames"]]
+    b_abs = [r["aggregate"]["b_abs_mean"] for r in results if r["frames"]]
+
+    x = np.arange(len(method_names))
+    bar_w = 0.27
+
+    ax = axes[0]
+    ax.bar(x - bar_w, Ls, bar_w, label="ΔL* (lightness)", color="#444444")
+    ax.bar(x,         as_, bar_w, label="Δa* (red-green)", color="#d62728")
+    ax.bar(x + bar_w, bs, bar_w, label="Δb* (blue-yellow)", color="#1f77b4")
+    ax.axhline(0, color="black", linewidth=0.5)
+    ax.set_xticks(x)
+    ax.set_xticklabels(method_names, rotation=15, ha="right")
+    ax.set_ylabel("Signed mean (test - reference)")
+    ax.set_title("Lab signed mean per channel\n(direction matters: +ΔL* = test brighter)")
+    ax.legend()
+    ax.grid(alpha=0.3, axis="y")
+
+    ax = axes[1]
+    ax.bar(x - bar_w, L_abs, bar_w, label="|ΔL*|", color="#444444")
+    ax.bar(x,         a_abs, bar_w, label="|Δa*|", color="#d62728")
+    ax.bar(x + bar_w, b_abs, bar_w, label="|Δb*|", color="#1f77b4")
+    ax.set_xticks(x)
+    ax.set_xticklabels(method_names, rotation=15, ha="right")
+    ax.set_ylabel("Absolute mean")
+    ax.set_title("Lab absolute mean per channel\n(magnitude only)")
+    ax.legend()
+    ax.grid(alpha=0.3, axis="y")
+
+    fig.tight_layout()
+    fig.savefig(os.path.join(save_dir, "lab_breakdown.png"), dpi=110)
+    plt.close(fig)
+
 
 def write_summary_md(results, save_dir, args):
     """Human-readable comparison table."""
@@ -681,6 +792,27 @@ def write_summary_md(results, save_dir, args):
             f"{a['boundary_de_mean']:.3f} |"
         )
     md.append("")
+    md.append("## Lab channel breakdown (signed mean of test - reference)")
+    md.append("")
+    md.append("| Method | ΔL\\* (lightness) | Δa\\* (red-green) | Δb\\* (blue-yellow) | ΔC\\* (chroma) |")
+    md.append("|--------|------------------|------------------|--------------------|----------------|")
+    for r in sorted(results, key=lambda r: r["aggregate"].get("deltaE_mean", 999)):
+        if not r["frames"]:
+            continue
+        a = r["aggregate"]
+        md.append(
+            f"| {r['method']:14} | "
+            f"{a.get('L_signed_mean', 0):+.3f} | "
+            f"{a.get('a_signed_mean', 0):+.3f} | "
+            f"{a.get('b_signed_mean', 0):+.3f} | "
+            f"{a.get('C_signed_mean', 0):+.3f} |"
+        )
+    md.append("")
+    md.append("Sign convention: positive means test is shifted in that direction relative to reference. "
+              "E.g. ΔL\\* > 0 = test is lighter; Δb\\* > 0 = test is more yellow. The known SVD VAE bias "
+              "(R+, G+, B-) produces positive ΔL\\* (lighter) and positive Δb\\* (warmer/yellower). "
+              "A correction method's residual ΔL\\* and Δb\\* should be smaller in magnitude than baseline's.")
+    md.append("")
     md.append("## Interpretation guide")
     md.append("")
     md.append("- **ΔE mean / median**: perceptual color error (CIEDE2000). 1.0 ≈ just-noticeable difference. <2 excellent, <5 acceptable.")
@@ -695,6 +827,7 @@ def write_summary_md(results, save_dir, args):
     md.append("- `temporal_stability.png` — per-frame error trace; spikes mean inconsistent correction.")
     md.append("- `error_heatmap.png` — spatial location of error in a representative frame.")
     md.append("- `ratio_chroma.png` — patent evidence: visibility per unit RGB error vs chroma.")
+    md.append("- `lab_breakdown.png` — per-method ΔL\\*, Δa\\*, Δb\\* bar chart. Diagnoses whether residual error is lightness or chroma.")
 
     with open(os.path.join(save_dir, "summary.md"), "w") as f:
         f.write("\n".join(md))
@@ -778,6 +911,18 @@ def main():
                          "'non_hole' compares test directly to splat in non-hole "
                          "regions (only meaningful for direct SVD outputs; on "
                          "fused outputs this is ~0 by construction).")
+    ap.add_argument("--frame-indices", type=str, default=None,
+                    help="Comma-separated frame indices to use instead of auto-picking, "
+                         "e.g. '0,30,60,90'. Overrides --n-frames. Useful for "
+                         "reproducing measurements on a specific frame the user "
+                         "has examined by eye.")
+    ap.add_argument("--row-range", type=str, default=None,
+                    help="Restrict evaluation to row range 'r0:r1' (e.g. '1000:1100'). "
+                         "Combined with --col-range, lets the tool measure a specific "
+                         "patch around a visible artifact instead of the whole frame.")
+    ap.add_argument("--col-range", type=str, default=None,
+                    help="Restrict evaluation to col range 'c0:c1' (e.g. '2890:2965'). "
+                         "Useful for measuring boundary regions around specific holes.")
     args = ap.parse_args()
 
     os.makedirs(args.save_dir, exist_ok=True)
@@ -832,9 +977,32 @@ def main():
     mask_video = mask_4ch[..., 0]  # mp4 was 3ch broadcast; collapse to (N, H, W)
     print(f"[load] splat shape: {splat_video.shape}, mask shape: {mask_video.shape}")
 
-    # Pick representative frames
-    frame_indices = _pick_frames(splat_video.shape[0], n_pick=args.n_frames, mask=mask_video)
-    print(f"[pick] frames: {frame_indices}")
+    # Parse range options
+    def _parse_range(s, max_val):
+        if s is None:
+            return None
+        a, b = s.split(":")
+        return (max(0, int(a)), min(max_val, int(b)))
+
+    H_full, W_full = splat_video.shape[1], splat_video.shape[2]
+    row_range = _parse_range(args.row_range, H_full)
+    col_range = _parse_range(args.col_range, W_full)
+
+    # Frame selection: manual override or auto-pick
+    if args.frame_indices is not None:
+        try:
+            frame_indices = [int(x.strip()) for x in args.frame_indices.split(",")]
+            frame_indices = [i for i in frame_indices if 0 <= i < splat_video.shape[0]]
+        except ValueError:
+            raise ValueError(f"--frame-indices must be comma-separated ints; got {args.frame_indices!r}")
+        print(f"[pick] frames (manual): {frame_indices}")
+    else:
+        frame_indices = _pick_frames(splat_video.shape[0], n_pick=args.n_frames, mask=mask_video)
+        print(f"[pick] frames (auto):   {frame_indices}")
+    if row_range:
+        print(f"[pick] row range:       {row_range[0]}:{row_range[1]}")
+    if col_range:
+        print(f"[pick] col range:       {col_range[0]}:{col_range[1]}")
 
     # Evaluate each method
     results = []
@@ -845,7 +1013,8 @@ def main():
         print(f"\n[eval] {name}")
         test_video = _read_video(method_paths[name], args.max_frames)
         r = evaluate_method(splat_video, mask_video, test_video, frame_indices, name,
-                            eval_region=args.eval_region)
+                            eval_region=args.eval_region,
+                            row_range=row_range, col_range=col_range)
         results.append(r)
         a = r["aggregate"]
         if a:
