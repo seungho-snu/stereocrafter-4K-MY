@@ -73,6 +73,8 @@ def build_param_suffix(
         cm     --color_match=True with method='mean'   (presence-only flag)
         cmms   --color_match=True with method='meanstd'  (Reinhard mean+std)
         cmb    --color_match=True with method='boundary' (per-hole ring stats)
+        cmlms  --color_match=True with method='lab_meanstd' (Reinhard in CIELAB)
+        cmlb   --color_match=True with method='lab_boundary' (per-hole ring in CIELAB)
         cmp    --color_match=True with method='poisson'  [DEPRECATED]
                -- the poisson method has been deprecated due to per-frame
                -- fallback-branch toggling that causes visible flicker.
@@ -118,6 +120,8 @@ def build_param_suffix(
                 "mean": "cm",
                 "meanstd": "cmms",
                 "boundary": "cmb",
+                "lab_meanstd": "cmlms",
+                "lab_boundary": "cmlb",
                 "poisson": "cmms",  # deprecated -> meanstd
             }
             if color_match:

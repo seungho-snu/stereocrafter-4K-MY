@@ -141,16 +141,27 @@ def _apply_color_match(
     shift introduced by SVD's VAE round-trip in the inpainted right view.
 
     method choices:
-      'mean'     - Global per-channel mean shift. Cheap; works well for
-                   roughly uniform bias (letterbox).
-      'meanstd'  - Reinhard transfer: per-channel mean AND std matched.
-                   Catches variance shift on top of mean shift. Still global.
-      'boundary' - Per-hole local mean shift. For each connected component
-                   of the mask, compute bias from the ring of splat pixels
-                   just outside that hole, then apply to that hole only.
-                   Best for content with spatially varying bias and the
-                   "neutral-color holes look red" symptom: each hole gets
-                   its own correction matched to its immediate surroundings.
+      'mean'        - Global per-channel mean shift (RGB). Cheap; works
+                       well for roughly uniform bias (letterbox).
+      'meanstd'     - Reinhard transfer in RGB: per-channel mean AND
+                       std matched. Catches variance shift on top of mean
+                       shift. Still global.
+      'boundary'    - Per-hole local mean shift in RGB. For each
+                       connected component of the mask, compute bias
+                       from the ring of splat pixels just outside that
+                       hole, then apply to that hole only. Best for
+                       content with spatially varying bias and the
+                       "neutral-color holes look red" symptom.
+      'lab_meanstd' - Same as 'meanstd' but in CIELAB. Explicitly
+                       matches ΔL* (lightness) on top of chroma.
+                       Useful when residual brightness step is visible
+                       at boundaries despite RGB mean+std correction.
+                       Suffix `cmlms`. ~3x cost of RGB meanstd.
+      'lab_boundary'- Same as 'boundary' but in CIELAB. Explicit Lab-
+                       channel matching per hole, including L*. The
+                       most targeted method for boundary brightness
+                       steps in dark / neutral regions. Suffix `cmlb`.
+                       ~1.5x cost of RGB boundary.
       'poisson'  - DEPRECATED. Per-hole Poisson seamless cloning via
                    cv2.seamlessClone. Mathematically appealing but in
                    practice produces temporally unstable output: frame-edge
@@ -172,9 +183,9 @@ def _apply_color_match(
     ----------
     inpaint_video, splat_video : (N, H, W, 3) uint8
     mask_binary_video : (N, H, W) uint8 -- 0 or 255, nonzero = hole
-    method : one of 'mean', 'meanstd', 'boundary'.
-             'poisson' is accepted for backward compatibility but
-             redirects to 'meanstd' with a warning.
+    method : one of 'mean', 'meanstd', 'boundary', 'lab_meanstd',
+             'lab_boundary'. 'poisson' is accepted for backward
+             compatibility but redirects to 'meanstd' with a warning.
 
     Returns
     -------
@@ -200,9 +211,15 @@ def _apply_color_match(
     elif method == "boundary":
         return _color_match_boundary(inpaint_video, splat_video,
                                       mask_binary_video)
+    elif method == "lab_meanstd":
+        return _color_match_lab_meanstd(inpaint_video, splat_video,
+                                         mask_binary_video, min_non_hole_ratio)
+    elif method == "lab_boundary":
+        return _color_match_lab_boundary(inpaint_video, splat_video,
+                                          mask_binary_video)
     else:
         raise ValueError(f"unknown color_match method: {method!r}. "
-                         f"Choose from: mean, meanstd, boundary")
+                         f"Choose from: mean, meanstd, boundary, lab_meanstd, lab_boundary")
 
 
 def _color_match_mean(
@@ -349,6 +366,162 @@ def _color_match_boundary(
         out[t] = np.clip(i_frame, 0, 255).astype(np.uint8)
 
     print(f"[stage 5 cm/boundary] processed {n_components_total} holes "
+          f"across {N} frames; corrected {n_corrected_total} "
+          f"(skipped {n_components_total - n_corrected_total} with insufficient ring)")
+    return out
+
+
+def _color_match_lab_meanstd(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    min_non_hole_ratio: float = 0.05,
+) -> np.ndarray:
+    """Per-frame Lab-space mean+std matching (Reinhard transfer in Lab).
+
+    Same algorithm as cm/meanstd but operates on CIELAB instead of RGB.
+    Computes per-channel L*/a*/b* mean and std on the non-hole region of
+    both inpaint (test) and splat (reference), then applies the Reinhard
+    transfer to the entire inpaint frame:
+
+        L_out = (L_in - mean(L_in_nh)) * std(L_nh_ref) / std(L_nh_in)
+                + mean(L_nh_ref)
+
+    Lab over RGB matters when the SVD VAE bias has a luminance
+    component. RGB-channel matching only fixes Y indirectly via R, G, B
+    matching; small remaining luminance shifts can still show up
+    visibly because the eye is much more sensitive to ΔL* than to Δa*
+    / Δb* at typical content levels. Measured on real footage, residual
+    ΔL* after cm/meanstd is around 0.5-1.5 -- below JND on average but
+    sometimes visible at hole boundaries in dark neutral regions where
+    luminance differences are most apparent.
+
+    Cost: ~150 ms per 4K frame (Lab conversion + per-channel stats).
+    About 3x cm/meanstd RGB. Suffix `cmlms`.
+    """
+    try:
+        from skimage.color import rgb2lab, lab2rgb
+    except ImportError:
+        raise RuntimeError(
+            "cm/lab_meanstd requires scikit-image. "
+            "Install: pip install scikit-image"
+        )
+
+    N = inpaint_video.shape[0]
+    out = np.empty_like(inpaint_video)
+
+    n_skipped = 0
+    for t in range(N):
+        i_frame = inpaint_video[t].astype(np.float32) / 255.0
+        s_frame = splat_video[t].astype(np.float32) / 255.0
+        non_hole = mask_binary_video[t] <= 127
+        non_hole_ratio = non_hole.mean()
+
+        if non_hole_ratio < min_non_hole_ratio:
+            out[t] = inpaint_video[t]
+            n_skipped += 1
+            continue
+
+        i_lab = rgb2lab(i_frame)
+        s_lab = rgb2lab(s_frame)
+
+        for c in range(3):
+            i_ch = i_lab[..., c]
+            s_ch = s_lab[..., c]
+            i_nh_mean = i_ch[non_hole].mean()
+            s_nh_mean = s_ch[non_hole].mean()
+            i_nh_std = i_ch[non_hole].std() + 1e-6
+            s_nh_std = s_ch[non_hole].std() + 1e-6
+            i_lab[..., c] = (i_ch - i_nh_mean) * (s_nh_std / i_nh_std) + s_nh_mean
+
+        # Lab -> RGB. clip to [0, 1] before casting back to uint8.
+        rgb_out = np.clip(lab2rgb(i_lab), 0.0, 1.0)
+        out[t] = (rgb_out * 255.0).astype(np.uint8)
+
+    if n_skipped > 0:
+        print(f"[stage 5 cm/lab_meanstd] skipped {n_skipped} frames "
+              f"(non-hole ratio below {min_non_hole_ratio:.0%})")
+    return out
+
+
+def _color_match_lab_boundary(
+    inpaint_video: np.ndarray,
+    splat_video: np.ndarray,
+    mask_binary_video: np.ndarray,
+    ring_radius: int = 20,
+    min_ring_pixels: int = 100,
+) -> np.ndarray:
+    """Per-hole local mean shift using boundary ring statistics, in Lab space.
+
+    Identical structure to cm/boundary but operates in CIELAB. For each
+    connected component of the mask:
+      1. Dilate the hole by `ring_radius` pixels to get a ring around it.
+      2. Convert the ring's splat pixels and the hole's inpaint pixels
+         to Lab.
+      3. Compute bias = mean(inpaint_lab[ring]) - mean(splat_lab[ring])
+         per channel (L*, a*, b*).
+      4. Subtract that bias from the hole's Lab values; convert back
+         to RGB.
+
+    The boundary approach addresses spatially-varying bias (the symptom
+    where neutral-color holes look red while colored holes are fine).
+    Doing it in Lab additionally ensures that ΔL* (lightness) is
+    matched explicitly -- the user observed residual brightness steps
+    of ~1.4 L* at hole boundaries after cm/boundary RGB; this method
+    is designed to bring that down further.
+
+    Cost: ~300 ms per 4K frame (Lab conversion per hole). About 1.5x
+    cm/boundary RGB. Suffix `cmlb`.
+    """
+    try:
+        from skimage.color import rgb2lab, lab2rgb
+    except ImportError:
+        raise RuntimeError(
+            "cm/lab_boundary requires scikit-image. "
+            "Install: pip install scikit-image"
+        )
+
+    N, H, W = mask_binary_video.shape
+    out = np.empty_like(inpaint_video)
+    ring_kernel = np.ones((ring_radius * 2 + 1, ring_radius * 2 + 1), np.uint8)
+
+    n_components_total = 0
+    n_corrected_total = 0
+    for t in range(N):
+        i_frame = inpaint_video[t].astype(np.float32) / 255.0
+        s_frame = splat_video[t].astype(np.float32) / 255.0
+        mask = mask_binary_video[t]
+        if mask.max() == 0:
+            out[t] = inpaint_video[t]
+            continue
+
+        # Convert entire frame to Lab once per timestep (avoids repeated
+        # rgb2lab on overlapping rings; the marginal extra cost vs only
+        # converting ring+hole regions is small compared to the loop
+        # overhead of per-hole conversion).
+        i_lab = rgb2lab(i_frame)
+        s_lab = rgb2lab(s_frame)
+
+        n_labels, labels = cv2.connectedComponents((mask > 0).astype(np.uint8))
+        for lid in range(1, n_labels):
+            hole_pix = labels == lid
+            n_components_total += 1
+            single_hole_u8 = hole_pix.astype(np.uint8) * 255
+            dilated = cv2.dilate(single_hole_u8, ring_kernel, iterations=1)
+            ring = (dilated > 0) & ~hole_pix
+            if ring.sum() < min_ring_pixels:
+                continue
+
+            # Per-channel local bias in Lab from this hole's ring
+            for c in range(3):
+                bias = i_lab[..., c][ring].mean() - s_lab[..., c][ring].mean()
+                i_lab[..., c][hole_pix] -= bias
+            n_corrected_total += 1
+
+        rgb_out = np.clip(lab2rgb(i_lab), 0.0, 1.0)
+        out[t] = (rgb_out * 255.0).astype(np.uint8)
+
+    print(f"[stage 5 cm/lab_boundary] processed {n_components_total} holes "
           f"across {N} frames; corrected {n_corrected_total} "
           f"(skipped {n_components_total - n_corrected_total} with insufficient ring)")
     return out

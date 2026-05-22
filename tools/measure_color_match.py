@@ -558,12 +558,14 @@ def make_plots(results, save_dir, splat_video, mask_video, frame_indices):
     _, _, _, plt = _lazy_imports()
 
     # Order results by method name (consistent legend order)
-    method_order = ["baseline", "cm/mean", "cm/meanstd", "cm/boundary", "cm/poisson"]
+    method_order = ["baseline", "cm/mean", "cm/meanstd", "cm/boundary",
+                    "cm/lab_meanstd", "cm/lab_boundary", "cm/poisson"]
     results = sorted(results, key=lambda r: method_order.index(r["method"])
                                               if r["method"] in method_order else 99)
 
     colors = {"baseline": "#888888", "cm/mean": "#1f77b4",
               "cm/meanstd": "#2ca02c", "cm/boundary": "#d62728",
+              "cm/lab_meanstd": "#17becf", "cm/lab_boundary": "#e377c2",
               "cm/poisson": "#9467bd"}
 
     # --- Axis 3a: chroma bins ---
@@ -866,20 +868,24 @@ def write_summary_json(results, save_dir):
 #
 # The METHODS list below selects which set to load.
 METHODS_FUSED = [
-    ("baseline",    "_stage5_4k_fused_right.mp4"),
-    ("cm/mean",     "_stage5_4k_fused_right*_cm.mp4"),
-    ("cm/meanstd",  "_stage5_4k_fused_right*_cmms.mp4"),
-    ("cm/boundary", "_stage5_4k_fused_right*_cmb.mp4"),
-    ("cm/poisson",  "_stage5_4k_fused_right*_cmp.mp4"),
+    ("baseline",       "_stage5_4k_fused_right.mp4"),
+    ("cm/mean",        "_stage5_4k_fused_right*_cm.mp4"),
+    ("cm/meanstd",     "_stage5_4k_fused_right*_cmms.mp4"),
+    ("cm/boundary",    "_stage5_4k_fused_right*_cmb.mp4"),
+    ("cm/lab_meanstd", "_stage5_4k_fused_right*_cmlms.mp4"),
+    ("cm/lab_boundary","_stage5_4k_fused_right*_cmlb.mp4"),
+    ("cm/poisson",     "_stage5_4k_fused_right*_cmp.mp4"),
 ]
 METHODS_RAW = [
     # raw SVD output (cm_pre) is independent of method; one file shared.
     # We label it 'baseline' since it represents the uncorrected SVD output.
-    ("baseline",    "_stage5_inpaint_right_4k_cm_pre*.mp4"),
-    ("cm/mean",     "_stage5_inpaint_right_4k_cm_post*_cm.mp4"),
-    ("cm/meanstd",  "_stage5_inpaint_right_4k_cm_post*_cmms.mp4"),
-    ("cm/boundary", "_stage5_inpaint_right_4k_cm_post*_cmb.mp4"),
-    ("cm/poisson",  "_stage5_inpaint_right_4k_cm_post*_cmp.mp4"),
+    ("baseline",        "_stage5_inpaint_right_4k_cm_pre*.mp4"),
+    ("cm/mean",         "_stage5_inpaint_right_4k_cm_post*_cm.mp4"),
+    ("cm/meanstd",      "_stage5_inpaint_right_4k_cm_post*_cmms.mp4"),
+    ("cm/boundary",     "_stage5_inpaint_right_4k_cm_post*_cmb.mp4"),
+    ("cm/lab_meanstd",  "_stage5_inpaint_right_4k_cm_post*_cmlms.mp4"),
+    ("cm/lab_boundary", "_stage5_inpaint_right_4k_cm_post*_cmlb.mp4"),
+    ("cm/poisson",      "_stage5_inpaint_right_4k_cm_post*_cmp.mp4"),
 ]
 # Back-compat alias (other places in this file still reference METHODS)
 METHODS = METHODS_FUSED
@@ -950,7 +956,7 @@ def main():
                                                 f"{args.stem}_stage5_4k_fused_right*.mp4"))
             candidates = [c for c in candidates
                           if not any(t in os.path.basename(c) for t in
-                                     ["_cm.", "_cm_", "cmms", "cmb", "cmp"])]
+                                     ["_cm.", "_cm_", "cmms", "cmb", "cmlms", "cmlb", "cmp"])]
             if candidates:
                 method_paths[name] = candidates[0]
         elif args.mode == "raw" and name == "baseline":
