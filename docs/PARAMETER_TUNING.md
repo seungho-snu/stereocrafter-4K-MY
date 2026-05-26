@@ -54,6 +54,8 @@ When a parameter changes, the affected stages and all downstream stages must rer
 | `--soft_mask_dilate_size` | reuse | reuse | rerun |
 | `--color_match` | reuse | reuse | rerun |
 | `--color_match_method` | reuse | reuse | rerun |
+| `--boundary_dither` | reuse | reuse | rerun |
+| `--dither_amount` | reuse | reuse | rerun |
 
 Practical reading:
 
@@ -165,6 +167,8 @@ Total: 2 Stage 1-2 runs (most expensive), 4 Stage 3 runs (medium), 8 Stage 4-6 r
 | Letterbox / black bars show a slight red cast in the output | SVD VAE bias on neutral colors | Default `meanstd` already on; if disabled, pass `--color_match True` (or `--color_match_method mean` for the cheapest correction) |
 | Inpainted holes in gray / white / skin regions look reddish vs. surroundings | SVD VAE bias varies spatially; global mean shift underfits | `--color_match True --color_match_method boundary` |
 | Visible discontinuity at hole boundary even after `boundary` | Boundary likely has a brightness step (ΔL\* in CIELAB) that the RGB-channel methods don't fully eliminate | Widen the feather (`--mask_dilate_size`, `--blur_ksize`, `--soft_mask_dilate_size`); also try `--upscale_method lanczos` to rule out a stage 3 upsample aliasing source. A Lab-space boundary correction is the right long-term direction. The previous `poisson` method, which used to be suggested here, has been deprecated for temporal flicker reasons (see [`COLOR_MATCH.md`](COLOR_MATCH.md)). |
+| Wide feather still leaves a visible iso-line / contour where the soft mask transitions | The ramp itself is too smooth — eye locks onto the iso-line. Also yuv420p chroma quantization can produce visible banding in long ramps. | `--boundary_dither True` (default `--dither_amount 2`). Adds spatial noise on the soft mask and ±2 RGB noise on the fused output, both restricted to the transition band. Higher `--dither_amount` (3-5) for stronger effect. |
+| Visible banding (color steps) in long gradient regions of the fused output | yuv420p chroma quantization on smooth ramps; or stage 5 ramp itself | `--boundary_dither True --dither_amount 3` (or higher). The RGB noise breaks chroma quantization steps into uniform noise. |
 
 For the precise mechanism behind each knob, see the [README Hi-res Fusion section](../README.md#-hi-res-fusion-4k) and especially the "4 dilation knobs" subsection.
 
@@ -198,6 +202,7 @@ Cheap. Tune freely after Stage 1-2 and Stage 3 are locked:
 - [ ] `--blur_ksize` / `--blur_sigma` — feather ramp (default `21` / `7`)
 - [ ] `--soft_mask_dilate_size` — post-blur dilate (default `0`, off)
 - [ ] `--color_match` / `--color_match_method` — SVD VAE bias correction (**default ON, method `meanstd`**; methods: `mean` / `meanstd` / `boundary`. `poisson` is deprecated and redirects to `meanstd`.)
+- [ ] `--boundary_dither` / `--dither_amount` — two-effect transition-band dithering (default off; useful when boundary contour or chroma banding survives the feather)
 
 A typical Stage 4-6 sweep:
 

@@ -157,7 +157,7 @@ Because the active methods (mean / meanstd / boundary) affect only stage 4-6, a 
 
 ```bash
 # Run all three methods + the baseline (no color_match)
-for METHOD in mean meanstd boundary; do
+for METHOD in mean meanstd boundary lab_meanstd lab_boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \
@@ -171,13 +171,27 @@ bash run_hires_fusion.sh video.mp4 --only_stage 456 --color_match False
 Output files:
 
 ```
-<stem>_final_sbs_halfwidth.mp4          # no color match (baseline)
-<stem>_final_sbs_halfwidth_cm.mp4       # method=mean
-<stem>_final_sbs_halfwidth_cmms.mp4     # method=meanstd
-<stem>_final_sbs_halfwidth_cmb.mp4      # method=boundary
+<stem>_final_sbs_halfwidth.mp4              # no color match (baseline)
+<stem>_final_sbs_halfwidth_cm.mp4           # method=mean
+<stem>_final_sbs_halfwidth_cmms.mp4         # method=meanstd
+<stem>_final_sbs_halfwidth_cmb.mp4          # method=boundary
+<stem>_final_sbs_halfwidth_cmlms.mp4        # method=lab_meanstd
+<stem>_final_sbs_halfwidth_cmlb.mp4         # method=lab_boundary
 ```
 
-Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm ≤ cmms ≤ cmb` in correctness on hole regions, with `cmms` and `cmb` very close on most clips. `cmb` becomes more useful when SVD bias varies spatially within a frame.
+Open them in your video player side by side and judge by eye. For the symptoms above the ordering is usually `none < cm ≤ cmms ≤ cmb` in correctness on hole regions, with `cmms` and `cmb` very close on most clips. `cmb` becomes more useful when SVD bias varies spatially within a frame. The Lab variants (`cmlms`, `cmlb`) are designed for cases where residual brightness step (ΔL\*) at the boundary survives the RGB methods.
+
+If residual seam visibility remains even with the strongest color method, layer on boundary dithering:
+
+```bash
+bash run_hires_fusion.sh video.mp4 \
+    --only_stage 456 \
+    --color_match_method boundary \
+    --boundary_dither True --dither_amount 2
+# Output: <stem>_final_sbs_halfwidth_cmb_dth2.mp4
+```
+
+Dithering adds spatial noise to the soft mask (breaks the iso-line contour) and small RGB noise to the fused output in the transition band (masks yuv420p chroma quantization banding). Both effects are restricted to the soft-weight transition band, so plateau interiors and unmasked background stay pristine. See [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md) "Visible iso-line/contour at boundary" recipe.
 
 ## Quantitative measurement
 
@@ -196,7 +210,7 @@ Use both. `--mode raw --eval-region non_hole` answers "how much SVD bias did col
 For fused mode (default), the standard pipeline output already has what's needed:
 
 ```bash
-for METHOD in mean meanstd boundary; do
+for METHOD in mean meanstd boundary lab_meanstd lab_boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \
@@ -208,7 +222,7 @@ bash run_hires_fusion.sh video.mp4 --only_stage 456 --color_match False  # basel
 For raw mode, add `--debug_color_match True` to also dump the inpaint_right_4k snapshots:
 
 ```bash
-for METHOD in mean meanstd boundary; do
+for METHOD in mean meanstd boundary lab_meanstd lab_boundary; do
     bash run_hires_fusion.sh video.mp4 \
         --only_stage 456 \
         --color_match True \

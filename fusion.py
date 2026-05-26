@@ -106,6 +106,9 @@ def fuse_splat_and_inpaint(
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
+    boundary_dither: bool = False,
+    dither_amount: int = 2,
+    dither_rng: np.random.Generator | None = None,
 ) -> np.ndarray:
     """
     Feather-blend a splatted frame (sharp, has holes) with an inpainted
@@ -113,18 +116,44 @@ def fuse_splat_and_inpaint(
 
     fused = soft_mask * inpaint + (1 - soft_mask) * splat
 
+    Boundary dithering (boundary_dither=True) addresses residual visible
+    seams when a wide feather (large dilate/blur) doesn't fully hide the
+    transition. Two effects combine, both restricted to the transition
+    region (where soft is between epsilon and 1-epsilon):
+
+      A. Soft-mask perturbation: small spatial noise is added to the
+         soft weight in the transition band, so the seam is no longer
+         a smooth iso-line. The eye locks onto smooth gradients more
+         easily than onto noisy ones; breaking the contour spatially
+         makes it less perceptible. Noise amplitude ~0.04 * dither_amount.
+
+      B. Post-fusion pixel noise: small RGB noise is added to the fused
+         output in the same transition band. This particularly helps
+         against yuv420p quantization banding that a smooth ramp would
+         otherwise produce after mp4 encode. Amplitude ~dither_amount
+         per channel (default 2 = ±2 RGB units, well below JND but
+         enough to break a smooth ramp into noisy uniform appearance).
+
+    Both effects are restricted to the transition band to avoid adding
+    noise to the actual content (sharp splat regions and full-inpaint
+    plateau interiors stay pristine).
+
     Parameters
     ----------
-    splat_frame : np.ndarray
-        uint8, shape (H, W, 3). Hi-res forward-warp result. Holes can be any
-        value (black, gray, whatever the warp kernel filled them with).
-    inpaint_frame : np.ndarray
-        uint8, shape (H, W, 3). Hole-filled frame (typically from diffusion,
-        upsampled to match splat_frame's resolution).
-    binary_mask : np.ndarray
-        uint8 or bool, shape (H, W) or (H, W, 1). Nonzero = hole.
+    splat_frame, inpaint_frame, binary_mask : as before.
     mask_dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
         Passed through to feather_mask().
+    boundary_dither : bool
+        Turn on the two-effect dithering. Default False.
+    dither_amount : int
+        Strength knob (1..5). Default 2. dither_amount=0 disables
+        even when boundary_dither=True. Each unit adds ~1 RGB of
+        post-fusion noise and ~0.02 of soft-mask perturbation.
+    dither_rng : np.random.Generator or None
+        Random source. If None, uses np.random.default_rng() per call.
+        Pass a frame-correlated rng (e.g. seeded by frame index) for
+        the temporal-stable noise pattern that mp4 encoders compress
+        well; pass None for fresh noise per frame.
 
     Returns
     -------
@@ -143,12 +172,48 @@ def fuse_splat_and_inpaint(
         blur_sigma=blur_sigma,
         soft_mask_dilate_size=soft_mask_dilate_size,
     )  # (H, W), float32, [0, 1]
-    soft = soft[..., None]  # (H, W, 1) for broadcasting over RGB
+
+    # Identify transition band (where soft is partial). 0.02..0.98 covers
+    # the visually meaningful blend region without touching the plateau
+    # interior (soft==1.0, full inpaint) or the unmasked background
+    # (soft==0.0, pure splat).
+    if boundary_dither and dither_amount > 0:
+        transition = (soft > 0.02) & (soft < 0.98)
+        if dither_rng is None:
+            dither_rng = np.random.default_rng()
+
+        # Effect A: perturb soft itself within the transition band.
+        # Amplitude is scaled so dither_amount=2 gives ~0.04 perturbation,
+        # small enough not to push pixels outside the blend but enough to
+        # break the iso-line contour.
+        if transition.any():
+            soft_noise = dither_rng.uniform(
+                -0.02 * dither_amount, 0.02 * dither_amount,
+                size=soft.shape,
+            ).astype(np.float32)
+            soft = soft + soft_noise * transition.astype(np.float32)
+            soft = np.clip(soft, 0.0, 1.0)
+
+    soft_b = soft[..., None]  # (H, W, 1) for broadcasting over RGB
 
     s = splat_frame.astype(np.float32)
     i = inpaint_frame.astype(np.float32)
 
-    fused = soft * i + (1.0 - soft) * s
+    fused = soft_b * i + (1.0 - soft_b) * s
+
+    # Effect B: add RGB noise to the fused output in the transition band.
+    # This breaks chroma-quantization banding from yuv420p encoding.
+    if boundary_dither and dither_amount > 0:
+        # Recompute transition (it was used above but soft has been
+        # perturbed; use the original-ish band by checking the new soft).
+        transition = ((soft > 0.02) & (soft < 0.98))[..., None]
+        if transition.any():
+            rgb_noise = dither_rng.integers(
+                -dither_amount, dither_amount + 1,
+                size=fused.shape,
+            ).astype(np.float32)
+            fused = fused + rgb_noise * transition.astype(np.float32)
+
     return np.clip(fused, 0, 255).astype(np.uint8)
 
 
@@ -160,6 +225,8 @@ def fuse_video(
     blur_ksize: int = 21,
     blur_sigma: float = 7.0,
     soft_mask_dilate_size: int = 0,
+    boundary_dither: bool = False,
+    dither_amount: int = 2,
 ) -> np.ndarray:
     """
     Per-frame feathered fusion over a full video.
@@ -170,6 +237,8 @@ def fuse_video(
     inpaint_video : (N, H, W, 3) uint8  -- same resolution as splat
     mask_video : (N, H, W) or (N, H, W, 1) uint8/bool  -- same resolution
     soft_mask_dilate_size : int -- see feather_mask()
+    boundary_dither : bool -- see fuse_splat_and_inpaint()
+    dither_amount : int -- strength knob; 0 disables even if dither True.
 
     Returns
     -------
@@ -183,6 +252,11 @@ def fuse_video(
     N = splat_video.shape[0]
     out = np.empty_like(splat_video)
     for t in range(N):
+        # Per-frame rng seeded by frame index so the noise pattern is
+        # deterministic and stable across re-runs. Each frame has a
+        # different seed so the noise isn't a constant pattern that
+        # would itself be visible as a temporal artifact.
+        rng = np.random.default_rng(seed=t)
         out[t] = fuse_splat_and_inpaint(
             splat_video[t],
             inpaint_video[t],
@@ -191,6 +265,9 @@ def fuse_video(
             blur_ksize=blur_ksize,
             blur_sigma=blur_sigma,
             soft_mask_dilate_size=soft_mask_dilate_size,
+            boundary_dither=boundary_dither,
+            dither_amount=dither_amount,
+            dither_rng=rng,
         )
     return out
 

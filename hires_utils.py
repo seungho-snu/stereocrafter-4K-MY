@@ -32,6 +32,8 @@ def build_param_suffix(
     blur_sigma: float = 7.0,
     color_match: bool = True,
     color_match_method: str = "meanstd",
+    boundary_dither: bool = False,
+    dither_amount: int = 2,
     zero_depth: float = 0.0,
     scale_factor: float = 1.0,
     full: bool = False,
@@ -83,6 +85,10 @@ def build_param_suffix(
                -- recognizes the 'cmp' code when reading existing legacy
                -- files, but a new request for method='poisson' will get
                -- the 'cmms' suffix (matching the actual output content).
+        dth{N} --boundary_dither=True with --dither_amount=N. Two-effect
+               dithering (soft-mask perturbation + post-fusion RGB noise)
+               applied to the transition band to break boundary contour
+               visibility. Only emitted when boundary_dither is on.
     """
     bits = []
     if full or max_disp != 20.0:
@@ -129,6 +135,13 @@ def build_param_suffix(
                 bits.append(code)
             else:
                 bits.append("cm0")
+        if full or boundary_dither:
+            # dth{N} indicates boundary dithering with amount N. Only
+            # emitted when on, so the suffix stays empty for normal runs.
+            # dither_amount=0 effectively disables the effect even when
+            # the flag is True, so don't bother encoding in that case.
+            if boundary_dither and dither_amount > 0:
+                bits.append(f"dth{int(dither_amount)}")
     return ("_" + "_".join(bits)) if bits else ""
 
 

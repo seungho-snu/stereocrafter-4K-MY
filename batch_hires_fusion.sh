@@ -73,6 +73,8 @@ DEBUG_FUSION=False
 COLOR_MATCH=True
 CM_METHOD=meanstd
 DEBUG_CM=False
+DITHER=False
+DITHER_AMOUNT=2
 FULL_NAMES=False
 PROC_LEN=-1
 PER_VIDEO="true"
@@ -111,6 +113,8 @@ while [ $# -gt 0 ]; do
         --color_match)         COLOR_MATCH="$2"; shift 2 ;;
         --color_match_method)  CM_METHOD="$2"; shift 2 ;;
         --debug_color_match)   DEBUG_CM="$2"; shift 2 ;;
+        --boundary_dither)     DITHER="$2"; shift 2 ;;
+        --dither_amount)       DITHER_AMOUNT="$2"; shift 2 ;;
         --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --per_video)           PER_VIDEO="$2"; shift 2 ;;
@@ -171,6 +175,7 @@ echo "  feather          = dilate=$DILATE, blur=$BLUR_K, sigma=$BLUR_S"
 echo "  depth_dilate     = $DEPTH_DILATE  (debug=$DEBUG_DILATION)"
 echo "  soft_mask_dilate = $SD  (debug=$DEBUG_FUSION)"
 echo "  color_match      = $COLOR_MATCH (method=$CM_METHOD, debug=$DEBUG_CM)"
+echo "  boundary_dither  = $DITHER (amount=$DITHER_AMOUNT)"
 echo "  full_param_names = $FULL_NAMES"
 echo "  depth_model      = $DEPTH_MODEL"
 case "$DEPTH_MODEL" in
@@ -218,6 +223,8 @@ build_common_args () {
         --color_match         "$COLOR_MATCH"
         --color_match_method  "$CM_METHOD"
         --debug_color_match   "$DEBUG_CM"
+        --boundary_dither     "$DITHER"
+        --dither_amount       "$DITHER_AMOUNT"
         --full_param_names    "$FULL_NAMES"
         --process_length      "$PROC_LEN"
         --pre_trained_path    "$PRE_TRAINED"
