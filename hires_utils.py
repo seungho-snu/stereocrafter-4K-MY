@@ -34,6 +34,9 @@ def build_param_suffix(
     color_match_method: str = "meanstd",
     boundary_dither: bool = False,
     dither_amount: int = 2,
+    dither_pattern: str = "uniform",
+    dither_region: str = "transition",
+    dither_edge_aware: bool = False,
     zero_depth: float = 0.0,
     scale_factor: float = 1.0,
     full: bool = False,
@@ -85,10 +88,13 @@ def build_param_suffix(
                -- recognizes the 'cmp' code when reading existing legacy
                -- files, but a new request for method='poisson' will get
                -- the 'cmms' suffix (matching the actual output content).
-        dth{N} --boundary_dither=True with --dither_amount=N. Two-effect
-               dithering (soft-mask perturbation + post-fusion RGB noise)
-               applied to the transition band to break boundary contour
-               visibility. Only emitted when boundary_dither is on.
+        dth{N}     boundary_dither=True, pattern=uniform, region=transition
+        dthb{N}    boundary_dither=True, pattern=bayer (replaces 'dth')
+        dth{N}h    dither_region='hole' (suffix 'h')
+        dth{N}g    dither_region='global' (suffix 'g')
+        dth{N}e    dither_edge_aware=True (suffix 'e')
+                   Modifiers combine, e.g. dthb4he = bayer, hole, edge-aware,
+                   amount 4. Only emitted when boundary_dither is on.
     """
     bits = []
     if full or max_disp != 20.0:
@@ -141,7 +147,26 @@ def build_param_suffix(
             # dither_amount=0 effectively disables the effect even when
             # the flag is True, so don't bother encoding in that case.
             if boundary_dither and dither_amount > 0:
-                bits.append(f"dth{int(dither_amount)}")
+                # Base: dth (uniform) or dthb (bayer). The pattern code
+                # immediately precedes the amount integer so the suffix
+                # stays compact for the common case (dth2 / dthb2) while
+                # remaining unambiguous in sweeps.
+                pat = dither_pattern.lower()
+                if pat == "bayer":
+                    bits.append(f"dthb{int(dither_amount)}")
+                else:
+                    # 'uniform' or unknown -> default code
+                    bits.append(f"dth{int(dither_amount)}")
+                # Region modifier appended as a suffix letter when not
+                # the default 'transition'. 'h' = hole, 'g' = global.
+                region = dither_region.lower()
+                if region == "hole":
+                    bits[-1] = bits[-1] + "h"
+                elif region == "global":
+                    bits[-1] = bits[-1] + "g"
+                # Edge-aware modifier appended as 'e' when on.
+                if dither_edge_aware:
+                    bits[-1] = bits[-1] + "e"
     return ("_" + "_".join(bits)) if bits else ""
 
 

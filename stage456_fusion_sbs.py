@@ -839,6 +839,10 @@ def main(
     debug_color_match: bool = False,
     boundary_dither: bool = False,
     dither_amount: int = 2,
+    dither_pattern: str = "uniform",
+    dither_region: str = "transition",
+    dither_edge_aware: bool = False,
+    dither_edge_threshold: float = 0.1,
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----
@@ -883,6 +887,9 @@ def main(
         color_match_method=color_match_method,
         boundary_dither=boundary_dither,
         dither_amount=dither_amount,
+        dither_pattern=dither_pattern,
+        dither_region=dither_region,
+        dither_edge_aware=dither_edge_aware,
         full=full_param_names, include_fusion=True,
     )
     paths = stage_paths(save_dir, stem, suffix_upstream, suffix_456=suffix_456)
@@ -1039,6 +1046,10 @@ def main(
                 soft_mask_dilate_size=soft_mask_dilate_size,
                 boundary_dither=boundary_dither,
                 dither_amount=dither_amount,
+                dither_pattern=dither_pattern,
+                dither_region=dither_region,
+                dither_edge_aware=dither_edge_aware,
+                dither_edge_threshold=dither_edge_threshold,
             )
             write_video_ffmpeg(paths["fused"], fused_4k, fps)
 

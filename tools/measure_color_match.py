@@ -956,7 +956,8 @@ def main():
                                                 f"{args.stem}_stage5_4k_fused_right*.mp4"))
             candidates = [c for c in candidates
                           if not any(t in os.path.basename(c) for t in
-                                     ["_cm.", "_cm_", "cmms", "cmb", "cmlms", "cmlb", "cmp"])]
+                                     ["_cm.", "_cm_", "cmms", "cmb", "cmlms", "cmlb", "cmp",
+                                      "dth", "dthb"])]
             if candidates:
                 method_paths[name] = candidates[0]
         elif args.mode == "raw" and name == "baseline":

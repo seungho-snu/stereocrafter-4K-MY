@@ -184,14 +184,39 @@ Open them in your video player side by side and judge by eye. For the symptoms a
 If residual seam visibility remains even with the strongest color method, layer on boundary dithering:
 
 ```bash
+# Default: uniform random noise in the transition band
 bash run_hires_fusion.sh video.mp4 \
     --only_stage 456 \
     --color_match_method boundary \
     --boundary_dither True --dither_amount 2
 # Output: <stem>_final_sbs_halfwidth_cmb_dth2.mp4
+
+# For slow / static content where uniform random can flicker:
+bash run_hires_fusion.sh video.mp4 \
+    --only_stage 456 \
+    --color_match_method boundary \
+    --boundary_dither True --dither_amount 2 \
+    --dither_pattern bayer
+# Output: <stem>_final_sbs_halfwidth_cmb_dthb2.mp4
+
+# When the banding is in the hole interior (plateau), not just the boundary:
+bash run_hires_fusion.sh video.mp4 \
+    --only_stage 456 \
+    --color_match_method boundary \
+    --boundary_dither True --dither_amount 2 \
+    --dither_pattern bayer --dither_region hole
+# Output: <stem>_final_sbs_halfwidth_cmb_dthb2h.mp4
+
+# Plus edge preservation when sharp detail is visible inside the hole:
+bash run_hires_fusion.sh video.mp4 \
+    --only_stage 456 \
+    --color_match_method boundary \
+    --boundary_dither True --dither_amount 2 \
+    --dither_pattern bayer --dither_region hole --dither_edge_aware True
+# Output: <stem>_final_sbs_halfwidth_cmb_dthb2he.mp4
 ```
 
-Dithering adds spatial noise to the soft mask (breaks the iso-line contour) and small RGB noise to the fused output in the transition band (masks yuv420p chroma quantization banding). Both effects are restricted to the soft-weight transition band, so plateau interiors and unmasked background stay pristine. See [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md) "Visible iso-line/contour at boundary" recipe.
+Dithering combines two effects: (A) spatial noise on the soft mask in the transition band (breaks the iso-line contour, independent of `--dither_region`), and (B) noise on the fused RGB output (masks chroma quantization banding, applied to the region chosen by `--dither_region`). See [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md) for symptom-to-recipe mapping. Pattern choice: `uniform` for fast motion (codec-friendly), `bayer` for slow/static content (more effective at breaking banding without temporal flicker). The edge-aware modifier helps when `--dither_region hole` or `global` is producing visible noise on sharp inpaint detail.
 
 ## Quantitative measurement
 

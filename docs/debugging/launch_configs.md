@@ -243,6 +243,10 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 //   --debug_color_match False     (writes _cm_pre/_cm_post intermediates)
                 //   --boundary_dither False       (transition-band dithering)
                 //   --dither_amount 2             (1..5; only when boundary_dither True)
+                //   --dither_pattern uniform      (uniform|bayer; bayer for slow/static content)
+                //   --dither_region transition    (transition|hole|global; where noise is applied)
+                //   --dither_edge_aware False     (suppress dither at strong edges)
+                //   --dither_edge_threshold 0.1   (Sobel gradient threshold for edge-aware)
                 // Stage 4-6 specific -- debug:
                 //   --debug_fusion False          (writes pre/post intermediates)
                 // Generic:

@@ -24,6 +24,112 @@ import numpy as np
 import cv2
 
 
+# Bayer 4x4 ordered dithering matrix (Bryce Bayer, 1973). The matrix
+# is constructed so that adjacent cells contain values far apart in
+# the [0, 15] range; tiling this across an image produces a structured
+# spatial pattern that, when used as a per-pixel threshold offset,
+# breaks quantization bands without itself reading as obvious noise.
+# Bayer outperforms uniform random for static / slow-motion content
+# where uncorrelated per-pixel noise can flicker; for fast motion the
+# advantage shrinks because temporal averaging by the eye + codec
+# blurs both patterns.
+_BAYER_4x4 = np.array([
+    [ 0,  8,  2, 10],
+    [12,  4, 14,  6],
+    [ 3, 11,  1,  9],
+    [15,  7, 13,  5],
+], dtype=np.float32) / 16.0  # values in [0, 15/16]
+
+
+def _generate_dither_field(
+    pattern: str,
+    height: int,
+    width: int,
+    amplitude: float,
+    rng: np.random.Generator,
+    frame_idx: int = 0,
+) -> np.ndarray:
+    """Produce a 2D (H, W) float32 dither field in [-amplitude, +amplitude].
+
+    pattern : 'uniform' or 'bayer'
+        'uniform'  -- per-pixel iid uniform noise (existing behavior).
+        'bayer'    -- 4x4 ordered Bayer tile with per-frame phase shift.
+                      The frame_idx offsets the row and column lookup so
+                      the static pattern doesn't sit at the same pixel
+                      coordinates from one frame to the next; this is
+                      necessary in video because a strictly static
+                      Bayer field reads as a fixed texture overlay.
+                      The phase shift is small enough (a few pixels)
+                      not to disrupt the within-tile structure that
+                      gives Bayer its banding-breaking property.
+
+    amplitude : float
+        Peak value (the field is centered at zero and bounded by
+        +/- amplitude). For RGB output noise this is in 8-bit RGB
+        units (e.g. amplitude=2 means +/- 2 of 255); for soft-mask
+        perturbation this is in [0, 1] units (caller scales).
+
+    rng : np.random.Generator
+        Used directly for 'uniform'. Ignored by 'bayer' (which is
+        fully deterministic given frame_idx).
+
+    frame_idx : int
+        Used for Bayer phase shift. Pass the loop index from
+        fuse_video (or any frame counter). Ignored for 'uniform'.
+    """
+    if pattern == "uniform":
+        return rng.uniform(-amplitude, amplitude,
+                           size=(height, width)).astype(np.float32)
+    if pattern == "bayer":
+        # Per-frame phase shift: rows shift by frame_idx, cols by 3*frame_idx.
+        # The 3x asymmetry between row and column shifts prevents the field
+        # from cycling at simple resonances (e.g. every 4 frames identical),
+        # which would be a visible artifact at low FPS.
+        row_idx = (np.arange(height) + frame_idx) % 4
+        col_idx = (np.arange(width) + frame_idx * 3) % 4
+        # Build the full HxW tile via fancy indexing; the result is a view
+        # into _BAYER_4x4 reshaped, then we center and scale to amplitude.
+        tile = _BAYER_4x4[row_idx][:, col_idx]
+        # Center [0, 15/16] -> [-amplitude, +amplitude]
+        # Note: tile range is [0, 0.9375], so (tile - 0.5) is in [-0.5, 0.4375];
+        # multiply by 2 to get [-1, 0.875], then by amplitude. This is slightly
+        # asymmetric (the top of the range is short by 1/16) but typical
+        # implementations accept this; matches the reference shader.
+        return ((tile - 0.5) * 2.0 * amplitude).astype(np.float32)
+    raise ValueError(f"unknown dither pattern: {pattern!r}. "
+                     f"Use 'uniform' or 'bayer'.")
+
+
+def _compute_edge_magnitude(rgb: np.ndarray) -> np.ndarray:
+    """Per-pixel edge magnitude on the luminance channel.
+
+    Uses a Sobel-like 3x3 gradient via cv2.Sobel (faster than the
+    4-tap central-difference in the reference shader and produces a
+    smoother map at slight expense of locality). Returns a float32
+    array in roughly [0, 1+] -- the exact upper bound depends on the
+    image content, so callers using a fixed threshold should pick a
+    value calibrated to their data (e.g. 0.1 means a 10%-step edge).
+
+    Input : (H, W, 3) uint8 or float32.
+    Output: (H, W) float32, edge magnitude.
+    """
+    if rgb.dtype != np.float32:
+        rgb_f = rgb.astype(np.float32) / 255.0
+    else:
+        rgb_f = rgb
+    # Rec.709 luminance weights
+    lum = 0.2126 * rgb_f[..., 0] + 0.7152 * rgb_f[..., 1] + 0.0722 * rgb_f[..., 2]
+    dx = cv2.Sobel(lum, cv2.CV_32F, 1, 0, ksize=3)
+    dy = cv2.Sobel(lum, cv2.CV_32F, 0, 1, ksize=3)
+    return np.sqrt(dx * dx + dy * dy)
+
+
+def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    """GLSL smoothstep: smooth 0->1 transition between edge0 and edge1."""
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-10), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 def feather_mask(
     binary_mask: np.ndarray,
     mask_dilate_size: int = 5,
@@ -98,6 +204,8 @@ def feather_mask(
     return m_float
 
 
+
+
 def fuse_splat_and_inpaint(
     splat_frame: np.ndarray,
     inpaint_frame: np.ndarray,
@@ -108,52 +216,70 @@ def fuse_splat_and_inpaint(
     soft_mask_dilate_size: int = 0,
     boundary_dither: bool = False,
     dither_amount: int = 2,
+    dither_pattern: str = "uniform",
+    dither_region: str = "transition",
+    dither_edge_aware: bool = False,
+    dither_edge_threshold: float = 0.1,
     dither_rng: np.random.Generator | None = None,
+    dither_frame_idx: int = 0,
 ) -> np.ndarray:
     """
-    Feather-blend a splatted frame (sharp, has holes) with an inpainted
-    frame (smooth, no holes) using a soft hole mask.
+    Feather-blend a splatted frame with an inpainted frame using a soft mask.
 
     fused = soft_mask * inpaint + (1 - soft_mask) * splat
 
     Boundary dithering (boundary_dither=True) addresses residual visible
-    seams when a wide feather (large dilate/blur) doesn't fully hide the
-    transition. Two effects combine, both restricted to the transition
-    region (where soft is between epsilon and 1-epsilon):
+    seams and yuv420p chroma quantization banding. Two effects combine:
 
-      A. Soft-mask perturbation: small spatial noise is added to the
-         soft weight in the transition band, so the seam is no longer
-         a smooth iso-line. The eye locks onto smooth gradients more
-         easily than onto noisy ones; breaking the contour spatially
-         makes it less perceptible. Noise amplitude ~0.04 * dither_amount.
+      A. Soft-mask perturbation: noise added to the soft weight in the
+         transition band only (not affected by dither_region). Breaks
+         the iso-line contour. Amplitude ~0.02 * dither_amount.
 
-      B. Post-fusion pixel noise: small RGB noise is added to the fused
-         output in the same transition band. This particularly helps
-         against yuv420p quantization banding that a smooth ramp would
-         otherwise produce after mp4 encode. Amplitude ~dither_amount
-         per channel (default 2 = ±2 RGB units, well below JND but
-         enough to break a smooth ramp into noisy uniform appearance).
+      B. Post-fusion RGB noise: noise added to the fused output. WHERE
+         depends on dither_region:
+           'transition' : ramp only (0.02 < soft < 0.98). Pre-extension
+                          behavior. Targets the seam itself.
+           'hole'       : ramp + plateau (soft > 0.02). Also targets
+                          chroma banding in the inpaint plateau. Splat
+                          region untouched.
+           'global'     : full frame. Touches original splat content;
+                          use sparingly.
+         Amplitude ~dither_amount RGB units per channel.
 
-    Both effects are restricted to the transition band to avoid adding
-    noise to the actual content (sharp splat regions and full-inpaint
-    plateau interiors stay pristine).
+    Pattern (dither_pattern):
+        'uniform' : per-pixel iid uniform random. Suited to fast motion.
+        'bayer'   : 4x4 Bayer ordered pattern with per-frame phase shift.
+                    Structured spatial pattern; more effective on slow /
+                    static content. Same cost as uniform.
+
+    Edge preservation (dither_edge_aware):
+        When True, suppresses dithering at strong edges via a Sobel-based
+        edge map on the splat, smoothstepped through dither_edge_threshold.
+        Useful when dither_region is 'hole' or 'global' and visible noise
+        on sharp inpaint detail is a concern. ~30ms extra per 4K frame.
 
     Parameters
     ----------
-    splat_frame, inpaint_frame, binary_mask : as before.
+    splat_frame, inpaint_frame, binary_mask : same as before.
     mask_dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
         Passed through to feather_mask().
     boundary_dither : bool
-        Turn on the two-effect dithering. Default False.
+        Master switch. Default False.
     dither_amount : int
-        Strength knob (1..5). Default 2. dither_amount=0 disables
-        even when boundary_dither=True. Each unit adds ~1 RGB of
-        post-fusion noise and ~0.02 of soft-mask perturbation.
+        Strength knob. 0 disables. Default 2.
+    dither_pattern : str
+        'uniform' (default) or 'bayer'.
+    dither_region : str
+        'transition' (default), 'hole', or 'global'.
+    dither_edge_aware : bool
+        Default False.
+    dither_edge_threshold : float
+        Sobel gradient threshold for edge-aware suppression. Default 0.1.
     dither_rng : np.random.Generator or None
-        Random source. If None, uses np.random.default_rng() per call.
-        Pass a frame-correlated rng (e.g. seeded by frame index) for
-        the temporal-stable noise pattern that mp4 encoders compress
-        well; pass None for fresh noise per frame.
+        Random source for 'uniform'. Seeded externally for reproducibility.
+        Ignored by 'bayer' (fully deterministic).
+    dither_frame_idx : int
+        Used for Bayer per-frame phase shift. fuse_video supplies this.
 
     Returns
     -------
@@ -173,48 +299,74 @@ def fuse_splat_and_inpaint(
         soft_mask_dilate_size=soft_mask_dilate_size,
     )  # (H, W), float32, [0, 1]
 
-    # Identify transition band (where soft is partial). 0.02..0.98 covers
-    # the visually meaningful blend region without touching the plateau
-    # interior (soft==1.0, full inpaint) or the unmasked background
-    # (soft==0.0, pure splat).
+    H, W = soft.shape
+
+    # Effect A: perturb soft mask in the TRANSITION BAND ONLY (independent
+    # of dither_region -- outside the ramp the soft mask is 0 or 1 and
+    # perturbing those is a no-op for the fused output).
     if boundary_dither and dither_amount > 0:
         transition = (soft > 0.02) & (soft < 0.98)
         if dither_rng is None:
             dither_rng = np.random.default_rng()
-
-        # Effect A: perturb soft itself within the transition band.
-        # Amplitude is scaled so dither_amount=2 gives ~0.04 perturbation,
-        # small enough not to push pixels outside the blend but enough to
-        # break the iso-line contour.
         if transition.any():
-            soft_noise = dither_rng.uniform(
-                -0.02 * dither_amount, 0.02 * dither_amount,
-                size=soft.shape,
-            ).astype(np.float32)
+            soft_noise = _generate_dither_field(
+                pattern=dither_pattern,
+                height=H, width=W,
+                amplitude=0.02 * dither_amount,
+                rng=dither_rng,
+                frame_idx=dither_frame_idx,
+            )
             soft = soft + soft_noise * transition.astype(np.float32)
             soft = np.clip(soft, 0.0, 1.0)
 
-    soft_b = soft[..., None]  # (H, W, 1) for broadcasting over RGB
-
+    soft_b = soft[..., None]
     s = splat_frame.astype(np.float32)
     i = inpaint_frame.astype(np.float32)
-
     fused = soft_b * i + (1.0 - soft_b) * s
 
-    # Effect B: add RGB noise to the fused output in the transition band.
-    # This breaks chroma-quantization banding from yuv420p encoding.
+    # Effect B: post-fusion RGB noise. Region depends on dither_region.
     if boundary_dither and dither_amount > 0:
-        # Recompute transition (it was used above but soft has been
-        # perturbed; use the original-ish band by checking the new soft).
-        transition = ((soft > 0.02) & (soft < 0.98))[..., None]
-        if transition.any():
-            rgb_noise = dither_rng.integers(
-                -dither_amount, dither_amount + 1,
-                size=fused.shape,
-            ).astype(np.float32)
-            fused = fused + rgb_noise * transition.astype(np.float32)
+        if dither_region == "transition":
+            zone = (soft > 0.02) & (soft < 0.98)
+        elif dither_region == "hole":
+            zone = soft > 0.02
+        elif dither_region == "global":
+            zone = np.ones((H, W), dtype=bool)
+        else:
+            raise ValueError(f"unknown dither_region: {dither_region!r}. "
+                             f"Use 'transition', 'hole', or 'global'.")
+
+        if zone.any():
+            # Build a single 2D dither field and broadcast to RGB.
+            # Using the same field across R, G, B keeps the noise as
+            # luminance variation rather than chroma speckle, which
+            # the eye is much more forgiving of on flat content.
+            rgb_noise_2d = _generate_dither_field(
+                pattern=dither_pattern,
+                height=H, width=W,
+                amplitude=float(dither_amount),
+                rng=dither_rng,
+                frame_idx=dither_frame_idx,
+            )
+            zone_f = zone.astype(np.float32)
+
+            # Edge-aware modulation: edge_weight in [0, 1]. 1 = flat
+            # (full dither), 0 = strong edge (suppressed). Computed
+            # from splat (the GT-like reference; avoids self-reference
+            # feedback from the building fused output).
+            if dither_edge_aware:
+                edge = _compute_edge_magnitude(splat_frame)
+                edge_weight = 1.0 - _smoothstep(
+                    dither_edge_threshold * 0.8,
+                    dither_edge_threshold * 1.2,
+                    edge,
+                )
+                zone_f = zone_f * edge_weight
+
+            fused = fused + (rgb_noise_2d * zone_f)[..., None]
 
     return np.clip(fused, 0, 255).astype(np.uint8)
+
 
 
 def fuse_video(
@@ -227,6 +379,10 @@ def fuse_video(
     soft_mask_dilate_size: int = 0,
     boundary_dither: bool = False,
     dither_amount: int = 2,
+    dither_pattern: str = "uniform",
+    dither_region: str = "transition",
+    dither_edge_aware: bool = False,
+    dither_edge_threshold: float = 0.1,
 ) -> np.ndarray:
     """
     Per-frame feathered fusion over a full video.
@@ -237,8 +393,9 @@ def fuse_video(
     inpaint_video : (N, H, W, 3) uint8  -- same resolution as splat
     mask_video : (N, H, W) or (N, H, W, 1) uint8/bool  -- same resolution
     soft_mask_dilate_size : int -- see feather_mask()
-    boundary_dither : bool -- see fuse_splat_and_inpaint()
-    dither_amount : int -- strength knob; 0 disables even if dither True.
+    boundary_dither, dither_amount, dither_pattern, dither_region,
+    dither_edge_aware, dither_edge_threshold :
+        see fuse_splat_and_inpaint() for full descriptions.
 
     Returns
     -------
@@ -252,10 +409,11 @@ def fuse_video(
     N = splat_video.shape[0]
     out = np.empty_like(splat_video)
     for t in range(N):
-        # Per-frame rng seeded by frame index so the noise pattern is
-        # deterministic and stable across re-runs. Each frame has a
-        # different seed so the noise isn't a constant pattern that
-        # would itself be visible as a temporal artifact.
+        # Per-frame rng seeded by frame index so the 'uniform' noise pattern
+        # is deterministic and stable across re-runs while each frame has a
+        # different field (avoids a constant pattern that would itself be
+        # visible as a temporal artifact). 'bayer' ignores rng but uses
+        # dither_frame_idx for the same temporal-decorrelation purpose.
         rng = np.random.default_rng(seed=t)
         out[t] = fuse_splat_and_inpaint(
             splat_video[t],
@@ -267,7 +425,12 @@ def fuse_video(
             soft_mask_dilate_size=soft_mask_dilate_size,
             boundary_dither=boundary_dither,
             dither_amount=dither_amount,
+            dither_pattern=dither_pattern,
+            dither_region=dither_region,
+            dither_edge_aware=dither_edge_aware,
+            dither_edge_threshold=dither_edge_threshold,
             dither_rng=rng,
+            dither_frame_idx=t,
         )
     return out
 

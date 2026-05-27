@@ -45,7 +45,11 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `cmms` | `--color_match True --color_match_method meanstd` | **default** | Reinhard mean+std transfer. **Default method** when `--color_match True` (which itself is default) and no `--color_match_method` is given. | `cmms` |
 | `cmb` | `--color_match True --color_match_method boundary` | (off — explicit opt-in) | Per-hole ring-based local correction. | `cmb` |
 | `cmp` | `--color_match True --color_match_method poisson` | (off — DEPRECATED) | `cv2.seamlessClone` per hole. **DEPRECATED** May 2026 due to per-frame fallback-branch toggling causing visible temporal flicker. Passing `poisson` now redirects to `meanstd` and the suffix becomes `cmms`. The `cmp` code is retained only to match pre-existing legacy files in users' output directories. | `cmp` |
-| `dth{N}` | `--boundary_dither True --dither_amount N` | (off) | Two-effect transition-band dithering: spatial noise on soft mask + RGB noise on fused output. Both restricted to the soft-weight ramp (0.02 < soft < 0.98). Per-frame deterministic seed. Only emitted when on. | `dth2`, `dth4` |
+| `dth{N}` | `--boundary_dither True --dither_amount N` | (off) | Per-pixel uniform random noise on the soft mask transition band and the fused RGB output (default pattern, default region). Per-frame deterministic seed. | `dth2`, `dth4` |
+| `dthb{N}` | `--dither_pattern bayer` | (uniform) | Bayer 4x4 ordered dithering with per-frame phase shift. Replaces the `dth` prefix with `dthb`. | `dthb2`, `dthb4` |
+| `dth{N}h` / `dthb{N}h` | `--dither_region hole` | (transition) | Region modifier: post-fusion RGB noise applied to the entire hole (transition band + plateau), but not to the splat region. | `dth2h`, `dthb4h` |
+| `dth{N}g` / `dthb{N}g` | `--dither_region global` | (transition) | Region modifier: post-fusion RGB noise applied to the whole frame, including the splat region. | `dth2g`, `dthb4g` |
+| `dth{N}e` / `dthb{N}e` | `--dither_edge_aware True` | (off) | Edge-aware modifier: Sobel-based edge map on the splat suppresses dithering at strong edges via smoothstep around `--dither_edge_threshold`. | `dth2e`, `dthb4he` |
 
 Default values are checked against the constants in `hires_utils.build_param_suffix()` / `build_param_suffix_v2()`.
 
