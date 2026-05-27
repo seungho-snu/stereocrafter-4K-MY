@@ -639,6 +639,8 @@ Deeper references that used to be inline in this README have been split out:
 - [`docs/STEREO_DEPTH_CONTROL.md`](docs/STEREO_DEPTH_CONTROL.md) — depth-to-disparity formula, what `d` actually is, the sign-convention difference between this code and academic stereo literature, the default-change history (legacy `zd=0.5, sf=2` → current `zd=0, sf=1`), and tuning recipes for pop-out vs. push-back.
 - [`docs/SUFFIX_ENCODING.md`](docs/SUFFIX_ENCODING.md) — per-parameter encoding rules, worked examples, the `zero_depth × 100` rule both ways, full mode, implementation notes.
 - [`docs/PARAMETER_TUNING.md`](docs/PARAMETER_TUNING.md) — which stages need to rerun when a given parameter changes, sweep workflow (cost-conscious ordering), symptom-driven tuning table.
+- [`docs/COLOR_MATCH.md`](docs/COLOR_MATCH.md) — the four `--color_match` methods, their algorithms, when each helps, sweep recipes, and the quantitative measurement tool.
+- [`docs/debugging/`](docs/debugging/) — debugging guides for running this pipeline on a remote H100 server via VS Code Remote-SSH: launch configs, attach patterns, CUDA tips, pipeline-specific scenarios.
 
 
 ## 📚 Citation

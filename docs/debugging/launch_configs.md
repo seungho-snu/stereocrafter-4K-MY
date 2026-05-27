@@ -1,0 +1,406 @@
+# Debugger Launch Configurations
+
+Four ways to attach the VS Code debugger to stereocrafter-4K code, with the situations each is good for and copy-paste templates.
+
+## Contents
+
+- [Quick reference: when to use which method](#quick-reference-when-to-use-which-method)
+- [Method A: launch.json direct run](#method-a-launchjson-direct-run)
+- [Method B: attach to a running process](#method-b-attach-to-a-running-process)
+- [Method C: postmortem (debug on crash)](#method-c-postmortem-debug-on-crash)
+- [Method D: notebook cells (interactive analysis)](#method-d-notebook-cells-interactive-analysis)
+- [Useful keyboard shortcuts](#useful-keyboard-shortcuts)
+
+## Quick reference: when to use which method
+
+| Situation | Best method |
+|---|---|
+| Debug a Python script you can run directly | A |
+| Pipeline is started via `bash run_hires_fusion.sh` and you want to break mid-run | B |
+| The script crashed and you want to inspect state at the crash point | C |
+| Analyzing data (mp4 frames, summary.json, etc.) interactively | D |
+
+You can combine them; for example, set up a launch config (A) plus a notebook (D) for the same task and switch between them.
+
+## Method A: launch.json direct run
+
+The standard VS Code debugging flow. Create `.vscode/launch.json` and define one entry per scenario.
+
+### Setup
+
+In the repo root on the remote server, create `.vscode/launch.json`:
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Stage 4-6 fusion (default args)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input", "/path/to/video.mp4",
+                "--only_stage", "456",
+                "--color_match", "True",
+                "--color_match_method", "meanstd"
+            ],
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0",
+                "PYTHONUNBUFFERED": "1"
+            },
+            "justMyCode": false
+        }
+    ]
+}
+```
+
+Key options:
+
+- `"console": "integratedTerminal"` — output goes to VS Code's terminal panel where you can also type. Without this, stdout shows in a debug-specific panel that doesn't accept input.
+- `"justMyCode": false` — lets you step into third-party libraries (numpy, torch, opencv, decord). Useful for diagnosing what these libraries actually do with your inputs. Off by default in VS Code so the default-on setting hides bugs that come from library calls.
+- `"env"` — set env vars without polluting the shell. `CUDA_VISIBLE_DEVICES` picks which GPU; `PYTHONUNBUFFERED=1` makes prints appear immediately (otherwise prints can be buffered until the program ends).
+
+### Usage
+
+1. Open a `.py` file in the repo.
+2. Click in the gutter (left of line numbers) on the line where you want to stop → red dot appears (breakpoint).
+3. Switch to the Run and Debug panel (left sidebar, the play-with-bug icon, or `Ctrl+Shift+D`).
+4. Pick your configuration from the dropdown.
+5. Click the green play button (or press `F5`).
+6. Execution pauses at the breakpoint. Right panel shows local variables, call stack, and watch expressions.
+
+### Multiple configurations for typical sweeps
+
+A sweep over color_match methods is a frequent pattern. Add one config per method instead of editing args each time:
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Stage 4-6: cm/meanstd",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input", "videos/CAMEL01.mp4",
+                "--only_stage", "456",
+                "--color_match_method", "meanstd",
+                "--debug_color_match", "True"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input", "videos/CAMEL01.mp4",
+                "--only_stage", "456",
+                "--color_match_method", "lab_boundary",
+                "--debug_color_match", "True"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input", "videos/CAMEL01.mp4",
+                "--only_stage", "456",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Measurement tool: fused/hole",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/tools/measure_color_match.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--stem", "CAMEL01",
+                "--outputs-dir", "outputs_hires_fusion",
+                "--save-dir", "measurements/CAMEL01_fused",
+                "--mode", "fused",
+                "--eval-region", "hole",
+                "--n-frames", "5"
+            ],
+            "justMyCode": false
+        },
+        {
+            "name": "Measurement tool: raw/non_hole",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/tools/measure_color_match.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--stem", "CAMEL01",
+                "--outputs-dir", "outputs_hires_fusion",
+                "--save-dir", "measurements/CAMEL01_raw",
+                "--mode", "raw",
+                "--eval-region", "non_hole",
+                "--n-frames", "5"
+            ],
+            "justMyCode": false
+        }
+    ]
+}
+```
+
+The dropdown picker handles switching between them.
+
+### Conditional breakpoints
+
+Right-click a breakpoint → Edit Breakpoint... → enter a Python expression. The debugger only stops when the expression is true.
+
+Useful for stereocrafter-4K patterns:
+
+```python
+# Only stop on a specific frame in a loop over t:
+t == 42
+
+# Only stop when an array has unexpected stats:
+inpaint_right_4k.mean() > 200
+
+# Only stop on the first iteration where a hole has zero ring pixels:
+ring.sum() < min_ring_pixels
+```
+
+Avoids stopping on every frame of a 100-frame loop.
+
+## Method B: attach to a running process
+
+When the pipeline starts via `bash run_hires_fusion.sh ...` or a similar shell wrapper, launching from VS Code doesn't reproduce the exact env the shell sets up. Better to start it the normal way and attach the debugger.
+
+### Setup: add debugpy entry to the code
+
+In the Python file where you want to break (e.g. `stage456_fusion_sbs.py`), add at the top of `main` or before the function you care about:
+
+```python
+import debugpy
+debugpy.listen(("0.0.0.0", 5678))
+print("[debugpy] waiting for VS Code attach on port 5678...", flush=True)
+debugpy.wait_for_client()
+print("[debugpy] client attached, continuing", flush=True)
+```
+
+The `wait_for_client()` call blocks until VS Code connects. Remove these lines after you're done debugging (or keep them gated behind a `--debug` flag).
+
+### Setup: add attach config to launch.json
+
+```json
+{
+    "name": "Attach to running pipeline",
+    "type": "debugpy",
+    "request": "attach",
+    "connect": {
+        "host": "localhost",
+        "port": 5678
+    },
+    "pathMappings": [
+        {
+            "localRoot": "${workspaceFolder}",
+            "remoteRoot": "${workspaceFolder}"
+        }
+    ],
+    "justMyCode": false
+}
+```
+
+The `pathMappings` block keeps source-file paths consistent so breakpoints in your edited files actually fire.
+
+### Usage
+
+1. In the integrated terminal: `bash run_hires_fusion.sh video.mp4 ...`
+2. When the terminal prints `[debugpy] waiting for VS Code attach`, the pipeline is paused.
+3. In VS Code: `F5` → pick "Attach to running pipeline".
+4. The pipeline continues; the debugger now controls it. Breakpoints set in any of the loaded `.py` files will fire.
+5. After the debug session ends, the pipeline runs to completion normally.
+
+### Variant: attach without source modification (via env var)
+
+If you want to be able to enable/disable debugging without editing the code, gate the debugpy block on an env var:
+
+```python
+import os
+if os.environ.get("STEREO_DEBUG"):
+    import debugpy
+    debugpy.listen(("0.0.0.0", 5678))
+    print(f"[debugpy] waiting for attach on port 5678...", flush=True)
+    debugpy.wait_for_client()
+```
+
+Then run with `STEREO_DEBUG=1 bash run_hires_fusion.sh ...` to enable, or skip the env var for normal runs.
+
+## Method C: postmortem (debug on crash)
+
+When the pipeline crashes and you want to inspect state at the failure point.
+
+### Option 1: VS Code "Raised Exceptions" toggle
+
+1. Start a launch config (Method A) normally.
+2. In the Run and Debug panel, find the "Breakpoints" subsection.
+3. Check the box next to "Raised Exceptions".
+4. When any exception is raised — even one that gets caught later — the debugger stops at the raise point with full state visible.
+
+Caveat: this catches every raise, including ones in numpy and other libraries that get handled internally. Useful for unexpected crashes; noisy if the code does its own try/except in normal flow. The "Uncaught Exceptions" toggle is narrower — only the uncaught ones — and is the better default.
+
+### Option 2: classic pdb postmortem
+
+If you started the pipeline outside VS Code (e.g. via SSH terminal, no debugger attached) and it crashed:
+
+```bash
+python -m pdb -c continue stage456_fusion_sbs.py --input video.mp4 ...
+```
+
+`-c continue` makes pdb start the script normally (instead of pausing at line 1). When the script crashes, pdb drops into a postmortem prompt at the failure point.
+
+Pdb commands cheat sheet:
+- `bt` — backtrace (where am I in the call stack)
+- `l` — list source around the current line
+- `p variable_name` — print value
+- `pp variable_name` — pretty-print (for dicts, arrays)
+- `u` / `d` — move up / down the call stack
+- `q` — quit
+
+Useful for CI failures where you don't have a VS Code session open.
+
+### Option 3: install global postmortem hook
+
+For development sessions where you want any uncaught exception to drop into pdb automatically, put this at the top of the script:
+
+```python
+import sys
+def _postmortem(type, value, tb):
+    import traceback, pdb
+    traceback.print_exception(type, value, tb)
+    pdb.post_mortem(tb)
+sys.excepthook = _postmortem
+```
+
+Don't leave this in production code — it converts crashes into interactive prompts, which is bad if the script is supposed to fail loudly on a CI server.
+
+## Method D: notebook cells (interactive analysis)
+
+Best for analyzing measurement output, sampling specific frame regions, plotting, or building one-off scripts that you want to iterate on quickly.
+
+### Setup
+
+VS Code recognizes `.py` files with `# %%` comments as cell-divided notebooks. No `.ipynb` file needed.
+
+Create e.g. `scratch/analyze_step_boundary.py`:
+
+```python
+# %% Setup
+import numpy as np
+from decord import VideoReader, cpu
+
+STEM = "CAMEL01"
+OUTPUTS = "outputs_hires_fusion"
+
+# %% Load three videos for comparison
+vr_splat = VideoReader(f"{OUTPUTS}/{STEM}_stage2_4k_warped.mp4", ctx=cpu(0))
+vr_meanstd = VideoReader(f"{OUTPUTS}/{STEM}_stage5_4k_fused_right_cmms.mp4", ctx=cpu(0))
+vr_labb = VideoReader(f"{OUTPUTS}/{STEM}_stage5_4k_fused_right_cmlb.mp4", ctx=cpu(0))
+
+FRAME = 42
+splat = vr_splat.get_batch([FRAME]).asnumpy()[0]
+meanstd = vr_meanstd.get_batch([FRAME]).asnumpy()[0]
+labb = vr_labb.get_batch([FRAME]).asnumpy()[0]
+print(f"shapes: {splat.shape}")
+
+# %% Compare a specific row across all three
+ROW = 1080
+for c in range(2890, 2970, 4):
+    s = splat[ROW, c]
+    m = meanstd[ROW, c]
+    l = labb[ROW, c]
+    print(f"col {c}: splat={s} cmms={m} cmlb={l}")
+
+# %% Lab analysis of the same region
+from skimage.color import rgb2lab
+s_lab = rgb2lab(splat[None, ROW:ROW+1, 2890:2970] / 255.0)[0, 0]
+m_lab = rgb2lab(meanstd[None, ROW:ROW+1, 2890:2970] / 255.0)[0, 0]
+print(f"splat L* range:   {s_lab[:, 0].min():.2f} to {s_lab[:, 0].max():.2f}")
+print(f"cmms L* range:    {m_lab[:, 0].min():.2f} to {m_lab[:, 0].max():.2f}")
+print(f"max ΔL*:          {np.abs(m_lab[:, 0] - s_lab[:, 0]).max():.3f}")
+
+# %% Visualize the boundary region
+import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+axes[0].imshow(splat[1060:1110, 2870:2980]); axes[0].set_title("splat")
+axes[1].imshow(meanstd[1060:1110, 2870:2980]); axes[1].set_title("cm/meanstd")
+axes[2].imshow(labb[1060:1110, 2870:2980]); axes[2].set_title("cm/lab_boundary")
+plt.tight_layout()
+plt.show()
+```
+
+### Usage
+
+Above each cell delimiter (`# %%`), a "Run Cell" link appears. Click it (or `Shift+Enter`). The cell runs in a persistent Python kernel; variables stay in memory across cells. Plots render inline in a side panel.
+
+This is the right tool when:
+- You don't know exactly what you're looking for yet (exploration).
+- You want to keep a record of the analysis steps you tried.
+- You need to flip quickly between data inspection and small code experiments.
+
+### Tips for notebook-style analysis
+
+- Put the heavy `VideoReader` setup in a cell you only run once. Subsequent cells can keep using the same `vr` object.
+- Use `del large_array` to free memory between cells if you load big frames.
+- `import importlib; importlib.reload(my_module)` reloads code you've edited without restarting the kernel. Useful when iterating on a function used inside the notebook.
+- `%matplotlib inline` for static plots; `%matplotlib widget` for zoomable interactive plots (requires `ipympl`).
+
+## Useful keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Start debugging | `F5` |
+| Continue (after pause) | `F5` |
+| Step Over (next line) | `F10` |
+| Step Into (into function call) | `F11` |
+| Step Out (back to caller) | `Shift+F11` |
+| Stop debugging | `Shift+F5` |
+| Restart debug session | `Ctrl+Shift+F5` |
+| Toggle breakpoint on current line | `F9` |
+| Open Run and Debug panel | `Ctrl+Shift+D` |
+| Open Debug Console (eval expressions) | `Ctrl+Shift+Y` |
+| Open integrated terminal | `` Ctrl+` `` |
+| Run current cell (in `# %%` mode) | `Shift+Enter` or click "Run Cell" |
+
+The Debug Console (`Ctrl+Shift+Y`) is especially useful: while paused at a breakpoint, you can type any Python expression and see its evaluation, with access to all current locals. Examples:
+
+```
+> inpaint_right_4k[42, 1080, 2950]
+array([138,  28,  16], dtype=uint8)
+
+> mask_binary[42].sum() / mask_binary[42].size
+0.10937...
+
+> np.where(mask_binary[42, 1080] > 0)[0][:10]
+array([2890, 2891, 2892, ...])
+```
+
+The Watch panel (in the Run and Debug sidebar) lets you pin expressions that re-evaluate every step, which is useful when you want to track e.g. the per-iteration value of `lid` or `n_corrected_total` while stepping through a loop.
+
+Next: see [`gpu_cuda_tips.md`](gpu_cuda_tips.md) for GPU-specific debugging patterns.
