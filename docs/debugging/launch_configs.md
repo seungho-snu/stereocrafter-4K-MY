@@ -333,7 +333,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither",
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform/transition, baseline)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -345,7 +345,107 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--color_match_method", "lab_boundary",
                 "--boundary_dither", "True",
                 "--dither_amount", "2"
+                // Defaults: --dither_pattern uniform --dither_region transition
+                //           --dither_edge_aware False
+                // Output suffix: _cmlb_dth2.mp4
                 // See "Stage 4-6: defaults (cmms, DepthCrafter upstream)" config for the full knob list.
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer"
+                // Bayer 4x4 ordered pattern + per-frame phase shift.
+                // More effective than uniform on slow/static content where
+                // per-pixel iid noise can read as flicker. Output suffix:
+                // _cmlb_dthb2.mp4 (note the 'b' after 'dth' for bayer).
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform, hole region)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_region", "hole"
+                // Extends post-fusion RGB noise into the inpaint plateau
+                // (not just the transition ramp). Targets chroma banding
+                // INSIDE flat hole interiors, in addition to the boundary.
+                // Splat region (original content) still untouched.
+                // Output suffix: _cmlb_dth2h.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole, recommended)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer",
+                "--dither_region", "hole"
+                // Combines structured Bayer pattern with hole-region coverage.
+                // Best starting point for content where both the boundary
+                // contour AND plateau banding are visible. Output suffix:
+                // _cmlb_dthb2h.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole + edge-aware)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer",
+                "--dither_region", "hole",
+                "--dither_edge_aware", "True"
+                // Strongest dither configuration. Adds Sobel-based edge
+                // preservation -- dithering is suppressed at strong edges
+                // (eyes, teeth, fine textures) so the noise doesn't read
+                // as speckle on sharp inpaint detail. Worth comparing
+                // against the no-edge-aware variant by eye to confirm
+                // the suppression doesn't leave a visible band of
+                // not-yet-dithered banding around edges. ~30ms extra per
+                // 4K frame for the Sobel computation. Output suffix:
+                // _cmlb_dthb2he.mp4
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
