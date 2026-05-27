@@ -36,6 +36,10 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
 
 #### Full template
 
+Each config below uses the "opt-1" pattern: the `args` array contains only flags whose value differs from the default (or which the config explicitly intends to set, like input paths). The other available knobs for that script are listed as JSONC comments inside the same `args` block so you can see what's tunable without reading source code, and copy a comment line into the active args when you want to override a default.
+
+The default values shown in comments are the actual `def main(...)` defaults from each `stage*.py` as of this writing; cross-checked against `hires_utils.build_param_suffix()`. If you see drift between a comment and the real default, the source code wins — please file an issue.
+
 ```json
 {
     "version": "0.2.0",
@@ -52,11 +56,20 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
             "cwd": "${workspaceFolder}",
             "args": [
                 "--input_video", "videos/CAMEL01.mp4",
-                "--save_dir", "outputs_hires_fusion",
-                "--depth_res", "1920",
-                "--max_disp", "20",
-                "--zero_depth", "0.0",
-                "--scale_factor", "1.0"
+                "--save_dir", "outputs_hires_fusion"
+                // Other knobs (omit to use defaults shown):
+                //   --depth_res 1920              (long-side, 64-multiple)
+                //   --max_disp 20                 (peak disparity in px at 4K)
+                //   --zero_depth 0.0              (convergence plane; 0..1)
+                //   --scale_factor 1.0            (post-scale disparity multiplier)
+                //   --upscale_method bicubic      (bicubic|lanczos|bilinear|area)
+                //   --tile_num 2                  (depth inference tiling)
+                //   --depth_dilate_size 0         (silhouette dilation kernel; try 5/7/11)
+                //   --debug_dilation False        (write pre-dilation outputs too)
+                //   --process_length -1           (-1 = full video; or e.g. 50 for quick test)
+                //   --splat_batch_size 4          (ForwardWarp batch on GPU)
+                //   --full_param_names False      (emit every param in suffix)
+                //   --skip_existing True          (reuse cached outputs)
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -74,8 +87,27 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--depth_model", "dav2",
                 "--dav2_size", "large",
                 "--dav2_input_size", "1078",
-                "--temporal_sigma", "1.5",
-                "--max_disp", "20"
+                "--temporal_sigma", "1.5"
+                // Other knobs (omit to use defaults shown):
+                //   --dav2_backend native         (native|hf)
+                //   --dav2_checkpoint <path>      (None = auto: weights/depth_anything_v2_<enc>.pth)
+                //   --max_disp 20
+                //   --zero_depth 0.0
+                //   --scale_factor 1.0
+                //   --upscale_method bicubic
+                //   --tile_num 2
+                //   --depth_dilate_size 0
+                //   --debug_dilation False
+                //   --process_length -1
+                //   --splat_batch_size 4
+                //   --full_param_names False
+                //   --skip_existing True
+                // DepthCrafter-only (ignored under --depth_model dav2):
+                //   --depth_res                   (use --dav2_input_size instead)
+                //   --pre_trained_path
+                //   --depthcrafter_path
+                // External-only:
+                //   --depth_model external --depth_path ... --invert_depth False
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -93,10 +125,22 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
             "cwd": "${workspaceFolder}",
             "args": [
                 "--input_video", "videos/CAMEL01.mp4",
-                "--save_dir", "outputs_hires_fusion",
-                "--tile_num", "2",
-                "--depth_res", "1920",
-                "--max_disp", "20"
+                "--save_dir", "outputs_hires_fusion"
+                // Other knobs (omit to use defaults shown):
+                //   --depth_res 1920              (must match the upstream stage 1-2 run)
+                //   --max_disp 20                 (must match upstream)
+                //   --zero_depth 0.0              (must match upstream)
+                //   --scale_factor 1.0            (must match upstream)
+                //   --upscale_method bicubic      (must match upstream)
+                //   --tile_num 2                  (lower if OOM; affects upstream cache match)
+                //   --depth_dilate_size 0         (must match upstream)
+                //   --depth_model depthcrafter    (must match upstream; for v2 suffix routing)
+                //   --dav2_size large             (if depth_model=dav2)
+                //   --depth_path <path>           (if depth_model=external)
+                //   --pre_trained_path ./weights/stable-video-diffusion-img2vid-xt-1-1
+                //   --stereocrafter_path ./weights/StereoCrafter
+                //   --full_param_names False
+                //   --skip_existing True
             ],
             "env": {
                 "CUDA_VISIBLE_DEVICES": "0",
@@ -108,7 +152,9 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
 
         // ============================================================
         // Stage 4-6: fusion + SBS halfwidth. Multiple presets for the
-        // most common color_match sweeps.
+        // most common color_match sweeps. The first config shows ALL
+        // knobs in comments; subsequent configs omit the comment block
+        // to keep the file readable (they share the same knob set).
         // ============================================================
         {
             "name": "Stage 4-6: defaults (cmms)",
@@ -120,6 +166,34 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
             "args": [
                 "--input_video", "videos/CAMEL01.mp4",
                 "--save_dir", "outputs_hires_fusion"
+                // Other knobs (omit to use defaults shown).
+                // Upstream-matching (must match stage 1-2 and stage 3 run):
+                //   --depth_res 1920
+                //   --max_disp 20
+                //   --zero_depth 0.0
+                //   --scale_factor 1.0
+                //   --upscale_method bicubic
+                //   --tile_num 2
+                //   --depth_dilate_size 0
+                //   --depth_model depthcrafter    (or dav2 / external)
+                //   --dav2_size large
+                //   --depth_path <path>
+                // Stage 4-6 specific -- mask geometry:
+                //   --mask_dilate_size 5          (pre-blur dilate kernel; try 9/15/21)
+                //   --blur_ksize 21               (Gaussian kernel size; must be odd)
+                //   --blur_sigma 7.0              (Gaussian sigma)
+                //   --soft_mask_dilate_size 0     (post-blur soft-mask dilate; try 5/11)
+                // Stage 4-6 specific -- color correction:
+                //   --color_match True            (False to disable)
+                //   --color_match_method meanstd  (mean|meanstd|boundary|lab_meanstd|lab_boundary)
+                //   --debug_color_match False     (writes _cm_pre/_cm_post intermediates)
+                //   --boundary_dither False       (transition-band dithering)
+                //   --dither_amount 2             (1..5; only when boundary_dither True)
+                // Stage 4-6 specific -- debug:
+                //   --debug_fusion False          (writes pre/post intermediates)
+                // Generic:
+                //   --full_param_names False
+                //   --skip_existing True
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -136,6 +210,7 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "mean",
                 "--debug_color_match", "True"
+                // See "Stage 4-6: defaults" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -152,6 +227,7 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "boundary",
                 "--debug_color_match", "True"
+                // See "Stage 4-6: defaults" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -168,6 +244,7 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "lab_boundary",
                 "--debug_color_match", "True"
+                // See "Stage 4-6: defaults" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -185,6 +262,7 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--color_match_method", "lab_boundary",
                 "--boundary_dither", "True",
                 "--dither_amount", "2"
+                // See "Stage 4-6: defaults" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -207,6 +285,11 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--mode", "fused",
                 "--eval-region", "hole",
                 "--n-frames", "5"
+                // Other knobs (omit to use defaults shown):
+                //   --max-frames 200              (upper bound on memory)
+                //   --frame-indices "0,30,60"     (override auto-pick)
+                //   --row-range "1080:1100"       (restrict eval to row band)
+                //   --col-range "2890:2965"       (restrict eval to col band)
             ],
             "justMyCode": false
         },
@@ -224,6 +307,10 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--mode", "raw",
                 "--eval-region", "non_hole",
                 "--n-frames", "5"
+                // Requires the upstream pipeline to have been run with
+                // --debug_color_match True to generate the _cm_pre*.mp4
+                // and _cm_post*.mp4 intermediates.
+                // See "Measure: fused/hole" config for the full knob list.
             ],
             "justMyCode": false
         },
@@ -243,6 +330,8 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--frame-indices", "42",
                 "--row-range", "1080:1100",
                 "--col-range", "2890:2965"
+                // Useful when reproducing a specific visible artifact
+                // by frame and coordinates.
             ],
             "justMyCode": false
         }
