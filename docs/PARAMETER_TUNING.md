@@ -40,8 +40,9 @@ When a parameter changes, the affected stages and all downstream stages must rer
 |---|:---:|:---:|:---:|
 | `--depth_model` | rerun | rerun | rerun |
 | `--dav2_size` | rerun | rerun | rerun |
+| `--dav2_input_size` | rerun (DAv2 only) | rerun | rerun |
 | `--depth_path` | rerun | rerun | rerun |
-| `--depth_res` | rerun | rerun | rerun |
+| `--depth_res` | rerun (DepthCrafter only) | rerun | rerun |
 | `--max_disp` | rerun | rerun | rerun |
 | `--zero_depth` | rerun | rerun | rerun |
 | `--scale_factor` | rerun | rerun | rerun |
@@ -184,7 +185,8 @@ When tuning here, you are paying full inference cost. Tune once and lock in:
 - [ ] `--max_disp` — overall 3D strength
 - [ ] `--zero_depth` — convergence plane (where screen sits)
 - [ ] `--scale_factor` — leave at default unless reproducing legacy
-- [ ] `--depth_res` — depth inference resolution (cost vs. detail trade-off)
+- [ ] `--depth_res` — DepthCrafter depth inference resolution, long-side target snapped to 64-multiples (cost vs. detail trade-off). **DepthCrafter only**; ignored when `--depth_model dav2` or `external`. Default `1920`.
+- [ ] `--dav2_input_size` — Depth Anything V2 inference resolution, short-side target snapped to 14-multiples. **DAv2 only**; ignored when `--depth_model depthcrafter` or `external`. Default `1078` (= 14 × 77).
 - [ ] `--depth_dilate_size` — silhouette sharpening (only if you see halo artifacts)
 - [ ] `--upscale_method` — `bicubic` (default) usually fine
 

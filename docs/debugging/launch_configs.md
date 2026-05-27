@@ -73,7 +73,8 @@ Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Com
                 "--save_dir", "outputs_hires_fusion",
                 "--depth_model", "dav2",
                 "--dav2_size", "large",
-                "--depth_res", "1920",
+                "--dav2_input_size", "1078",
+                "--temporal_sigma", "1.5",
                 "--max_disp", "20"
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},

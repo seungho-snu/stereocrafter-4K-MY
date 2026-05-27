@@ -33,7 +33,7 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `md{N}` | `--max_disp` | `20.0` | Integer if whole, else float. | `md30`, `md22.5` |
 | `zd{N}` | `--zero_depth` | `0.0` | `round(value × 100)` as integer. | `zd30` (= 0.3), `zd-20` (= -0.2), `zd50` (= 0.5) |
 | `sf{N}` | `--scale_factor` | `1.0` | Integer if whole, else float. | `sf2`, `sf1.5` |
-| `dr{N}` | `--depth_res` | `1920` | Integer. | `dr1024`, `dr2560` |
+| `dr{N}` | `--depth_res` | `1920` | Integer. **DepthCrafter only** (long-side target, 64-multiple snap). Ignored when `--depth_model dav2` or `external`. | `dr1024`, `dr2560` |
 | `up{3}` | `--upscale_method` | `bicubic` | First 3 letters. | `upbic`, `upbil`, `uplan` |
 | `tn{N}` | `--tile_num` | `2` | Integer. | `tn3` |
 | `dd{N}` | `--depth_dilate_size` | `0` (off) | Integer kernel size. | `dd7` |
@@ -48,6 +48,19 @@ This document is the reference for what gets encoded, how, and how to read filen
 | `dth{N}` | `--boundary_dither True --dither_amount N` | (off) | Two-effect transition-band dithering: spatial noise on soft mask + RGB noise on fused output. Both restricted to the soft-weight ramp (0.02 < soft < 0.98). Per-frame deterministic seed. Only emitted when on. | `dth2`, `dth4` |
 
 Default values are checked against the constants in `hires_utils.build_param_suffix()` / `build_param_suffix_v2()`.
+
+### Parameters NOT encoded (cache-collision risk)
+
+A few parameters affect output but are not currently encoded in the suffix. Sweeping over them in the same output directory will produce filenames that collide, and `--skip_existing True` (the default) will then reuse stale results.
+
+| Parameter | Affects | Reason it's not encoded | Mitigation |
+|---|---|---|---|
+| `--dav2_input_size` | DAv2 depth output resolution | DAv2 backend was added after the suffix scheme was finalized; not yet wired through `build_param_suffix_v2`. | Use a different `--save_dir` per sweep value, or pass `--full_param_names True` (which currently still won't emit a `dav2_input_size` bit — manual save-dir separation is the only reliable option for now), or delete `outputs_hires_fusion/<stem>_stage*_dmdav2l*.mp4` between runs. |
+| `--temporal_sigma` | DAv2 / external smoothing | Same — added with DAv2 dispatch. | Same. |
+| `--dav2_backend` | DAv2 inference path (`native` vs `hf`) | Same. | Same. |
+| `--dav2_checkpoint` | DAv2 weights path | Path strings don't fit the short suffix convention. | Same. |
+
+The depth-model identity itself IS encoded via the `dm{...}` prefix from `build_param_suffix_v2` (e.g. `_dmdav2l` for DAv2-large), so switching `--depth_model` does not collide. The risk is only when staying on DAv2 and changing one of its sub-parameters.
 
 ---
 
