@@ -282,7 +282,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/mean",
+            "name": "Stage 4-6: cm/mean (DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -299,7 +299,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/boundary",
+            "name": "Stage 4-6: cm/boundary (DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -316,7 +316,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary",
+            "name": "Stage 4-6: cm/lab_boundary (DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -333,7 +333,65 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither (uniform/transition, baseline)",
+            "name": "Stage 4-6: cm/mean (DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "mean",
+                "--debug_color_match", "True"
+                // Output suffix: _dmdav2l_cm.mp4 (the dmdav2l prefix matches
+                // the upstream stage 1-2 v2 output; cm is the RGB-mean method).
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/boundary (DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "boundary",
+                "--debug_color_match", "True"
+                // Output suffix: _dmdav2l_cmb.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary (DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--debug_color_match", "True"
+                // Output suffix: _dmdav2l_cmlb.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform/transition, baseline, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -354,7 +412,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither (bayer)",
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -376,7 +434,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither (uniform, hole region)",
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform, hole region, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -399,7 +457,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole, recommended)",
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole, recommended, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -422,7 +480,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
-            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole + edge-aware)",
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole + edge-aware, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -446,6 +504,115 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 // not-yet-dithered banding around edges. ~30ms extra per
                 // 4K frame for the Sobel computation. Output suffix:
                 // _cmlb_dthb2he.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform/transition, baseline, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2"
+                // Defaults: uniform pattern, transition region, no edge-aware.
+                // Output suffix: _dmdav2l_cmlb_dth2.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer"
+                // Output suffix: _dmdav2l_cmlb_dthb2.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (uniform, hole region, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_region", "hole"
+                // Output suffix: _dmdav2l_cmlb_dth2h.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole, recommended, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer",
+                "--dither_region", "hole"
+                // Output suffix: _dmdav2l_cmlb_dthb2h.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/lab_boundary + dither (bayer + hole + edge-aware, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer",
+                "--dither_region", "hole",
+                "--dither_edge_aware", "True"
+                // Output suffix: _dmdav2l_cmlb_dthb2he.mp4
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
