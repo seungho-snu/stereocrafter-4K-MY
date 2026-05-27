@@ -28,69 +28,128 @@ The standard VS Code debugging flow. Create `.vscode/launch.json` and define one
 
 ### Setup
 
-In the repo root on the remote server, create `.vscode/launch.json`:
+In the repo root on the remote server, create `.vscode/launch.json`. **One file holds all configurations**, and you switch between them using the dropdown in VS Code's Run and Debug panel. The configurations below cover every stage and the measurement tool; pick what you need at run time.
+
+Note on argument syntax: the stage scripts use `python-fire`, which accepts both `--name value` and `--name=value` styles. Both work in `launch.json`. Boolean values must be the strings `"True"` / `"False"` (capital T/F is fire's convention; lowercase also works).
+
+Note on JSON format: VS Code's `launch.json` is actually JSONC — JSON with Comments — so `//` line comments and trailing commas are both supported there even though standard `json.loads` rejects them. The template below uses `//` for stage section headers; that's intentional and works as-is in VS Code. If you copy the template into a tool that requires strict JSON, strip the comment lines first.
+
+#### Full template
 
 ```json
 {
     "version": "0.2.0",
     "configurations": [
+        // ============================================================
+        // Stage 1-2: depth + ForwardWarp splatting
+        // ============================================================
         {
-            "name": "Stage 4-6 fusion (default args)",
+            "name": "Stage 1-2: DepthCrafter (default)",
             "type": "debugpy",
             "request": "launch",
-            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "program": "${workspaceFolder}/stage12_depth_splat.py",
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--input", "/path/to/video.mp4",
-                "--only_stage", "456",
-                "--color_match", "True",
-                "--color_match_method", "meanstd"
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_res", "1920",
+                "--max_disp", "20",
+                "--zero_depth", "0.0",
+                "--scale_factor", "1.0"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 1-2 v2: Depth Anything V2",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage12_depth_v2.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large",
+                "--depth_res", "1920",
+                "--max_disp", "20"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+
+        // ============================================================
+        // Stage 3: SVD inpainting (the GPU-heaviest step)
+        // ============================================================
+        {
+            "name": "Stage 3: SVD inpainting",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage3_grid_inpaint.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--tile_num", "2",
+                "--depth_res", "1920",
+                "--max_disp", "20"
             ],
             "env": {
                 "CUDA_VISIBLE_DEVICES": "0",
-                "PYTHONUNBUFFERED": "1"
+                "PYTHONUNBUFFERED": "1",
+                "CUDA_LAUNCH_BLOCKING": "1"
             },
             "justMyCode": false
-        }
-    ]
-}
-```
+        },
 
-Key options:
-
-- `"console": "integratedTerminal"` — output goes to VS Code's terminal panel where you can also type. Without this, stdout shows in a debug-specific panel that doesn't accept input.
-- `"justMyCode": false` — lets you step into third-party libraries (numpy, torch, opencv, decord). Useful for diagnosing what these libraries actually do with your inputs. Off by default in VS Code so the default-on setting hides bugs that come from library calls.
-- `"env"` — set env vars without polluting the shell. `CUDA_VISIBLE_DEVICES` picks which GPU; `PYTHONUNBUFFERED=1` makes prints appear immediately (otherwise prints can be buffered until the program ends).
-
-### Usage
-
-1. Open a `.py` file in the repo.
-2. Click in the gutter (left of line numbers) on the line where you want to stop → red dot appears (breakpoint).
-3. Switch to the Run and Debug panel (left sidebar, the play-with-bug icon, or `Ctrl+Shift+D`).
-4. Pick your configuration from the dropdown.
-5. Click the green play button (or press `F5`).
-6. Execution pauses at the breakpoint. Right panel shows local variables, call stack, and watch expressions.
-
-### Multiple configurations for typical sweeps
-
-A sweep over color_match methods is a frequent pattern. Add one config per method instead of editing args each time:
-
-```json
-{
-    "version": "0.2.0",
-    "configurations": [
+        // ============================================================
+        // Stage 4-6: fusion + SBS halfwidth. Multiple presets for the
+        // most common color_match sweeps.
+        // ============================================================
         {
-            "name": "Stage 4-6: cm/meanstd",
+            "name": "Stage 4-6: defaults (cmms)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--input", "videos/CAMEL01.mp4",
-                "--only_stage", "456",
-                "--color_match_method", "meanstd",
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/mean",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "mean",
+                "--debug_color_match", "True"
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: cm/boundary",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "boundary",
                 "--debug_color_match", "True"
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
@@ -104,8 +163,8 @@ A sweep over color_match methods is a frequent pattern. Add one config per metho
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--input", "videos/CAMEL01.mp4",
-                "--only_stage", "456",
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "lab_boundary",
                 "--debug_color_match", "True"
             ],
@@ -120,8 +179,8 @@ A sweep over color_match methods is a frequent pattern. Add one config per metho
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--input", "videos/CAMEL01.mp4",
-                "--only_stage", "456",
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "lab_boundary",
                 "--boundary_dither", "True",
                 "--dither_amount", "2"
@@ -129,8 +188,12 @@ A sweep over color_match methods is a frequent pattern. Add one config per metho
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
         },
+
+        // ============================================================
+        // Measurement tool
+        // ============================================================
         {
-            "name": "Measurement tool: fused/hole",
+            "name": "Measure: fused/hole (default eval)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/tools/measure_color_match.py",
@@ -147,7 +210,7 @@ A sweep over color_match methods is a frequent pattern. Add one config per metho
             "justMyCode": false
         },
         {
-            "name": "Measurement tool: raw/non_hole",
+            "name": "Measure: raw/non_hole (SVD bias direct)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/tools/measure_color_match.py",
@@ -162,12 +225,68 @@ A sweep over color_match methods is a frequent pattern. Add one config per metho
                 "--n-frames", "5"
             ],
             "justMyCode": false
+        },
+        {
+            "name": "Measure: targeted frame/row/col",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/tools/measure_color_match.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--stem", "CAMEL01",
+                "--outputs-dir", "outputs_hires_fusion",
+                "--save-dir", "measurements/CAMEL01_targeted",
+                "--mode", "fused",
+                "--eval-region", "hole",
+                "--frame-indices", "42",
+                "--row-range", "1080:1100",
+                "--col-range", "2890:2965"
+            ],
+            "justMyCode": false
         }
-    ]
+    ],
+
+    // Optional: compound configurations run multiple in sequence.
+    // Uncomment if you want a one-click "rerun the whole pipeline".
+    // "compounds": [
+    //     {
+    //         "name": "Full pipeline: stages 1-2, 3, 4-6",
+    //         "configurations": [
+    //             "Stage 1-2: DepthCrafter (default)",
+    //             "Stage 3: SVD inpainting",
+    //             "Stage 4-6: defaults (cmms)"
+    //         ],
+    //         "stopAll": true
+    //     }
+    // ]
 }
 ```
 
-The dropdown picker handles switching between them.
+Key options used above:
+
+- `"console": "integratedTerminal"` — output goes to VS Code's terminal panel where you can also type. Without this, stdout shows in a debug-specific panel that doesn't accept input.
+- `"justMyCode": false` — lets you step into third-party libraries (numpy, torch, opencv, decord). Useful for diagnosing what these libraries actually do with your inputs. Off by default in VS Code so the default-on setting hides bugs that come from library calls.
+- `"env"` — set env vars without polluting the shell. `CUDA_VISIBLE_DEVICES` picks which GPU; `PYTHONUNBUFFERED=1` makes prints appear immediately (otherwise prints can be buffered until the program ends); `CUDA_LAUNCH_BLOCKING=1` on the stage 3 config forces synchronous CUDA so error tracebacks point at the real line (see [`gpu_cuda_tips.md`](gpu_cuda_tips.md)).
+
+### Why per-stage configurations matter
+
+Each stage has different needs:
+
+- **Stage 1-2** uses depth model (DepthCrafter or DAv2) + custom CUDA ForwardWarp kernel. Outputs `_stage2_4k_warped.mp4` and `_stage2_4k_mask.mp4`. Runtime: minutes.
+- **Stage 3** loads the SVD-XT model (~10 GB VRAM) and runs the diffusion inpainting. The heaviest step. Outputs `_stage3_*_inpainting_results_sbs.mp4`. Runtime: 10-30 min depending on `--tile_num` and clip length. Worth enabling `CUDA_LAUNCH_BLOCKING=1` here when debugging.
+- **Stage 4-6** is CPU-bound (numpy + skimage + cv2). Cheap to iterate. Most color-match work happens here, so several preset configs make sense.
+
+Picking the right entry from the dropdown also tells VS Code which `program` to launch — different stages call different Python files. There is no auto-detection from breakpoint location, so the config has to match the file you want to start.
+
+### Usage
+
+1. Open a `.py` file in the repo.
+2. Click in the gutter (left of line numbers) on the line where you want to stop → red dot appears (breakpoint).
+3. Switch to the Run and Debug panel (left sidebar, the play-with-bug icon, or `Ctrl+Shift+D`).
+4. Pick your configuration from the dropdown.
+5. Click the green play button (or press `F5`).
+6. Execution pauses at the breakpoint. Right panel shows local variables, call stack, and watch expressions.
 
 ### Conditional breakpoints
 

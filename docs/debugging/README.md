@@ -19,9 +19,9 @@ If you just want to put a breakpoint in `_color_match_lab_boundary` and see what
 2. `Ctrl+Shift+P` → `Remote-SSH: Connect to Host` → pick your H100 server.
 3. Once connected, open the `stereocrafter-4K` folder.
 4. `Ctrl+Shift+P` → `Python: Select Interpreter` → pick your conda env (e.g. `~/anaconda3/envs/stock32/bin/python`).
-5. Create `.vscode/launch.json` (or open the existing one) and paste a configuration from [`launch_configs.md`](launch_configs.md).
-6. Open `stage456_fusion_sbs.py`, click in the left margin next to the line you want to stop at — a red dot appears.
-7. `F5` → pick the configuration → execution stops at your breakpoint with the full stack and locals on the right.
+5. Create `.vscode/launch.json` (or open the existing one) and paste the full template from [`launch_configs.md`](launch_configs.md). It includes one entry for **each pipeline stage** (1-2, 1-2 v2, 3, 4-6) and **each common sweep variant** (cm/mean, cm/boundary, cm/lab_boundary, cm/lab_boundary + dither), plus the measurement tool — pick the right one from the dropdown.
+6. Open the relevant Python file (e.g. `stage456_fusion_sbs.py`), click in the left margin next to the line you want to stop at — a red dot appears.
+7. `F5` → pick the matching configuration → execution stops at your breakpoint with the full stack and locals on the right.
 
 If that path doesn't work for your particular scenario (e.g. you start the pipeline through `run_hires_fusion.sh` and want to attach mid-run), see the "Attach to running process" pattern in [`launch_configs.md`](launch_configs.md).
 
