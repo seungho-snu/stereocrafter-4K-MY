@@ -115,9 +115,20 @@ The default values shown in comments are the actual `def main(...)` defaults fro
 
         // ============================================================
         // Stage 3: SVD inpainting (the GPU-heaviest step)
+        // ----------------------------------------------------------
+        // CRITICAL: stage 3 reads stage 1-2's *_warped/*_mask outputs
+        // via filename suffix matching. The depth_model arg must
+        // EXACTLY match the upstream stage 1-2 invocation, otherwise
+        // stage 3 looks for the wrong filename and fails with
+        // 'mask/warped not found'.
+        //   stage 1-2 with --depth_model depthcrafter (default)
+        //     => stage 3 must use --depth_model depthcrafter (default)
+        //   stage 1-2 with --depth_model dav2 --dav2_size large
+        //     => stage 3 must use --depth_model dav2 --dav2_size large
+        // The two configs below correspond to those two cases.
         // ============================================================
         {
-            "name": "Stage 3: SVD inpainting",
+            "name": "Stage 3: SVD inpainting (DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage3_grid_inpaint.py",
@@ -134,9 +145,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 //   --upscale_method bicubic      (must match upstream)
                 //   --tile_num 2                  (lower if OOM; affects upstream cache match)
                 //   --depth_dilate_size 0         (must match upstream)
-                //   --depth_model depthcrafter    (must match upstream; for v2 suffix routing)
-                //   --dav2_size large             (if depth_model=dav2)
-                //   --depth_path <path>           (if depth_model=external)
+                //   --depth_model depthcrafter    (DEFAULT here; matches stage 1-2 default)
                 //   --pre_trained_path ./weights/stable-video-diffusion-img2vid-xt-1-1
                 //   --stereocrafter_path ./weights/StereoCrafter
                 //   --full_param_names False
@@ -149,15 +158,60 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             },
             "justMyCode": false
         },
+        {
+            "name": "Stage 3: SVD inpainting (DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage3_grid_inpaint.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large"
+                // depth_model + dav2_size above produce the _dmdav2l
+                // suffix that matches stage12_depth_v2.py's output.
+                // Other knobs (omit to use defaults shown):
+                //   --max_disp 20                 (must match upstream)
+                //   --zero_depth 0.0              (must match upstream)
+                //   --scale_factor 1.0            (must match upstream)
+                //   --upscale_method bicubic      (must match upstream)
+                //   --tile_num 2                  (lower if OOM)
+                //   --depth_dilate_size 0         (must match upstream)
+                //   --stereocrafter_path ./weights/StereoCrafter
+                //   --full_param_names False
+                //   --skip_existing True
+                // Note: --depth_res is NOT relevant under DAv2 upstream
+                // (the warped/mask resolution was set by --dav2_input_size
+                // at stage 1-2 time and is baked into the cached files).
+            ],
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0",
+                "PYTHONUNBUFFERED": "1",
+                "CUDA_LAUNCH_BLOCKING": "1"
+            },
+            "justMyCode": false
+        },
 
         // ============================================================
-        // Stage 4-6: fusion + SBS halfwidth. Multiple presets for the
-        // most common color_match sweeps. The first config shows ALL
-        // knobs in comments; subsequent configs omit the comment block
-        // to keep the file readable (they share the same knob set).
+        // Stage 4-6: fusion + SBS halfwidth.
+        // ----------------------------------------------------------
+        // Same upstream-matching requirement as stage 3: stage 4-6
+        // reads stage 1-2's warped/mask AND stage 3's inpaint_sbs
+        // via filename suffix matching. depth_model/dav2_size must
+        // match the upstream stages exactly. Two 'defaults' configs
+        // below cover the two upstream paths; the cm-sweep variants
+        // assume DepthCrafter upstream and can be cloned with the
+        // --depth_model dav2 --dav2_size large arg added when needed.
+        //
+        // Multiple presets for the most common color_match sweeps.
+        // The first config shows ALL knobs in comments; subsequent
+        // configs omit the comment block to keep the file readable
+        // (they share the same knob set).
         // ============================================================
         {
-            "name": "Stage 4-6: defaults (cmms)",
+            "name": "Stage 4-6: defaults (cmms, DepthCrafter upstream)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/stage456_fusion_sbs.py",
@@ -199,6 +253,31 @@ The default values shown in comments are the actual `def main(...)` defaults fro
             "justMyCode": false
         },
         {
+            "name": "Stage 4-6: defaults (cmms, DAv2 upstream)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--depth_model", "dav2",
+                "--dav2_size", "large"
+                // depth_model + dav2_size above are NOT defaults for this
+                // stage; they're required to match the upstream
+                // stage 1-2 v2 run and route the suffix lookup to
+                // _stage2_4k_warped_dmdav2l.mp4 etc.
+                // Same other knobs as the DepthCrafter upstream config;
+                // see "Stage 4-6: defaults (cmms, DepthCrafter upstream)"
+                // for the full list. To run a Lab method or dither variant
+                // with DAv2 upstream, clone one of the cm-sweep configs
+                // and add these two --depth_model/--dav2_size lines.
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
             "name": "Stage 4-6: cm/mean",
             "type": "debugpy",
             "request": "launch",
@@ -210,7 +289,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "mean",
                 "--debug_color_match", "True"
-                // See "Stage 4-6: defaults" config for the full knob list.
+                // See "Stage 4-6: defaults (cmms, DepthCrafter upstream)" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -227,7 +306,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "boundary",
                 "--debug_color_match", "True"
-                // See "Stage 4-6: defaults" config for the full knob list.
+                // See "Stage 4-6: defaults (cmms, DepthCrafter upstream)" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -244,7 +323,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--save_dir", "outputs_hires_fusion",
                 "--color_match_method", "lab_boundary",
                 "--debug_color_match", "True"
-                // See "Stage 4-6: defaults" config for the full knob list.
+                // See "Stage 4-6: defaults (cmms, DepthCrafter upstream)" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -262,7 +341,7 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--color_match_method", "lab_boundary",
                 "--boundary_dither", "True",
                 "--dither_amount", "2"
-                // See "Stage 4-6: defaults" config for the full knob list.
+                // See "Stage 4-6: defaults (cmms, DepthCrafter upstream)" config for the full knob list.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false
@@ -337,19 +416,30 @@ The default values shown in comments are the actual `def main(...)` defaults fro
         }
     ],
 
-    // Optional: compound configurations run multiple in sequence.
-    // Uncomment if you want a one-click "rerun the whole pipeline".
-    // "compounds": [
-    //     {
-    //         "name": "Full pipeline: stages 1-2, 3, 4-6",
-    //         "configurations": [
-    //             "Stage 1-2: DepthCrafter (default)",
-    //             "Stage 3: SVD inpainting",
-    //             "Stage 4-6: defaults (cmms)"
-    //         ],
-    //         "stopAll": true
-    //     }
-    // ]
+    // Compound configurations: run multiple configs in sequence with one
+    // click. Useful for fresh runs from a clean output directory. For
+    // partial reruns, launch the individual stage config instead so
+    // skip_existing logic only fires on truly cached outputs.
+    "compounds": [
+        {
+            "name": "Full pipeline (DepthCrafter): stages 1-2 + 3 + 4-6",
+            "configurations": [
+                "Stage 1-2: DepthCrafter (default)",
+                "Stage 3: SVD inpainting (DepthCrafter upstream)",
+                "Stage 4-6: defaults (cmms, DepthCrafter upstream)"
+            ],
+            "stopAll": true
+        },
+        {
+            "name": "Full pipeline (DAv2): stages 1-2 v2 + 3 + 4-6",
+            "configurations": [
+                "Stage 1-2 v2: Depth Anything V2",
+                "Stage 3: SVD inpainting (DAv2 upstream)",
+                "Stage 4-6: defaults (cmms, DAv2 upstream)"
+            ],
+            "stopAll": true
+        }
+    ]
 }
 ```
 
@@ -368,6 +458,23 @@ Each stage has different needs:
 - **Stage 4-6** is CPU-bound (numpy + skimage + cv2). Cheap to iterate. Most color-match work happens here, so several preset configs make sense.
 
 Picking the right entry from the dropdown also tells VS Code which `program` to launch — different stages call different Python files. There is no auto-detection from breakpoint location, so the config has to match the file you want to start.
+
+### Upstream-matching (avoid the "warped/mask not found" trap)
+
+Stages 3 and 4-6 don't re-run depth or splatting; they read the upstream stage 1-2 outputs from disk. The match is done by filename suffix:
+
+- Stage 1-2 with `--depth_model depthcrafter` (default) produces `<stem>_stage2_4k_warped.mp4` (no suffix).
+- Stage 1-2 v2 with `--depth_model dav2 --dav2_size large` produces `<stem>_stage2_4k_warped_dmdav2l.mp4`.
+- Stage 3 / 4-6 look for whichever filename their own `--depth_model` / `--dav2_size` args resolve to. If those don't match the upstream invocation, they fail with `FileNotFoundError` referring to a filename that was never written.
+
+The launch.json template above provides paired configs for both paths:
+
+- "Stage 1-2: DepthCrafter (default)" → "Stage 3: SVD inpainting (DepthCrafter upstream)" → "Stage 4-6: defaults (cmms, DepthCrafter upstream)"
+- "Stage 1-2 v2: Depth Anything V2" → "Stage 3: SVD inpainting (DAv2 upstream)" → "Stage 4-6: defaults (cmms, DAv2 upstream)"
+
+The two compound configurations at the bottom of the template (`Full pipeline (DepthCrafter)` and `Full pipeline (DAv2)`) chain the right three configs in sequence so you can rerun a full pipeline with one click.
+
+If you create a custom config and stages 3 / 4-6 report "Stage 1-2 outputs missing", the first thing to check is whether `--depth_model` (and `--dav2_size`, if applicable) match the upstream config exactly.
 
 ### Usage
 
