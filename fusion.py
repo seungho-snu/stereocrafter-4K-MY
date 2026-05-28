@@ -81,21 +81,24 @@ def _generate_dither_field(
         return rng.uniform(-amplitude, amplitude,
                            size=(height, width)).astype(np.float32)
     if pattern == "bayer":
-        # Per-frame phase shift: rows shift by frame_idx, cols by 3*frame_idx.
-        # The 3x asymmetry between row and column shifts prevents the field
-        # from cycling at simple resonances (e.g. every 4 frames identical),
-        # which would be a visible artifact at low FPS.
+        # Per-frame phase shift (rows by frame_idx, cols by 3*frame_idx);
+        # the 3x asymmetry avoids short-period resonance that would be a
+        # visible artifact at low FPS.
         row_idx = (np.arange(height) + frame_idx) % 4
         col_idx = (np.arange(width) + frame_idx * 3) % 4
-        # Build the full HxW tile via fancy indexing; the result is a view
-        # into _BAYER_4x4 reshaped, then we center and scale to amplitude.
         tile = _BAYER_4x4[row_idx][:, col_idx]
-        # Center [0, 15/16] -> [-amplitude, +amplitude]
-        # Note: tile range is [0, 0.9375], so (tile - 0.5) is in [-0.5, 0.4375];
-        # multiply by 2 to get [-1, 0.875], then by amplitude. This is slightly
-        # asymmetric (the top of the range is short by 1/16) but typical
-        # implementations accept this; matches the reference shader.
-        return ((tile - 0.5) * 2.0 * amplitude).astype(np.float32)
+        # Center and scale, matching the reference shader's
+        #   dithered = src + (bayer - 0.5) * dither_strength
+        # so the field is (tile - 0.5) * amplitude. The Bayer value range
+        # is [0, 15/16], so (tile - 0.5) is in [-0.5, +0.4375]; the field
+        # therefore spans roughly [-0.5*amplitude, +0.4375*amplitude].
+        # Note this means a 'bayer' field's effective peak is about half
+        # that of a 'uniform' field at the same amplitude (uniform spans
+        # the full [-amplitude, +amplitude]). This is intentional: it
+        # keeps the math identical to the shader the user ported from.
+        # If you want bayer and uniform at matched strength, raise
+        # dither_amount for bayer (roughly 2x) or normalize here.
+        return ((tile - 0.5) * amplitude).astype(np.float32)
     raise ValueError(f"unknown dither pattern: {pattern!r}. "
                      f"Use 'uniform' or 'bayer'.")
 
