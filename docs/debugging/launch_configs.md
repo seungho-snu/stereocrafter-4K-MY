@@ -247,6 +247,9 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 //   --dither_region transition    (transition|hole|global; where noise is applied)
                 //   --dither_edge_aware False     (suppress dither at strong edges)
                 //   --dither_edge_threshold 0.1   (Sobel gradient threshold for edge-aware)
+                // Stage 4-6 specific -- debug dumping (single-frame PNG inspection):
+                //   --dump_dither_debug False     (when True, dumps 11 intermediate PNGs)
+                //   --dither_debug_frame 0        (which frame's pipeline to dump)
                 // Stage 4-6 specific -- debug:
                 //   --debug_fusion False          (writes pre/post intermediates)
                 // Generic:
@@ -862,6 +865,38 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--dither_region", "hole",
                 "--dither_edge_aware", "True"
                 // Output suffix: _dmdav2l_cmlms_dthb2he.mp4
+            ],
+            "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
+            "justMyCode": false
+        },
+        {
+            "name": "Stage 4-6: dither debug PNG dump (bayer + hole + edge-aware, frame 30)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/stage456_fusion_sbs.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--input_video", "videos/CAMEL01.mp4",
+                "--save_dir", "outputs_hires_fusion",
+                "--color_match_method", "lab_boundary",
+                "--boundary_dither", "True",
+                "--dither_amount", "2",
+                "--dither_pattern", "bayer",
+                "--dither_region", "hole",
+                "--dither_edge_aware", "True",
+                "--dump_dither_debug", "True",
+                "--dither_debug_frame", "30"
+                // Writes 11 intermediate PNGs for frame 30 alongside the
+                // normal mp4 output. Files: <stem>_dither_debug_cmlb_dthb2he_f30_NN_*.png
+                //   01_soft_raw         02_transition         03_soft_noise
+                //   04_soft_perturbed   05_zone_raw           06_edge_magnitude
+                //   07_edge_weight      08_zone_final         09_rgb_noise
+                //   10_fused_before_noise                     11_fused_final
+                // For DAv2 upstream, also pass --depth_model dav2 --dav2_size large.
+                // To inspect another frame, change --dither_debug_frame.
+                // The dump is single-frame only -- the rest of the video
+                // processes normally with no overhead.
             ],
             "env": {"CUDA_VISIBLE_DEVICES": "0", "PYTHONUNBUFFERED": "1"},
             "justMyCode": false

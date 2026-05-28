@@ -130,6 +130,65 @@ def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
+def _dump_debug_field(
+    field: np.ndarray,
+    out_path: str,
+    field_type: str,
+    amplitude: float = 1.0,
+) -> None:
+    """Save an intermediate dither-pipeline field as a PNG for inspection.
+
+    The conversion to 8-bit depends on the field's semantic range so that
+    visual inspection in any image viewer makes sense without further
+    processing:
+
+      'unit'        : float in [0, 1]   -> multiply by 255 (soft mask,
+                       edge_weight, zone_f)
+      'signed'      : float around 0     -> center 128, scale so that
+                       +/- amplitude maps to 0..255 (soft_noise,
+                       rgb_noise_2d). Mid-gray = zero noise.
+      'binary'      : bool / 0-or-255    -> already a mask; just cast
+                       (transition, zone before edge weighting)
+      'edge_mag'    : float in [0, ~1]   -> normalize to its own range
+                       to make weak edges visible (edge_magnitude is
+                       content-dependent)
+      'rgb'         : (H,W,3) uint8      -> write as-is (fused_before_noise,
+                       fused_final)
+
+    Parameters
+    ----------
+    field : array. Either 2D (H, W) for the scalar fields above or
+        3D (H, W, 3) for 'rgb'.
+    out_path : str. Full path to .png file (created if parents exist).
+    field_type : str. One of the field_type strings above.
+    amplitude : float. Used only by 'signed' to set the +/- mapping.
+    """
+    if field_type == "unit":
+        img = np.clip(field * 255.0, 0, 255).astype(np.uint8)
+    elif field_type == "signed":
+        scale = (128.0 / max(amplitude, 1e-6))
+        img = np.clip(128.0 + field * scale, 0, 255).astype(np.uint8)
+    elif field_type == "binary":
+        if field.dtype == bool:
+            img = (field.astype(np.uint8) * 255)
+        else:
+            img = (field > 0).astype(np.uint8) * 255
+    elif field_type == "edge_mag":
+        # Per-frame normalize so weak edges become visible. Pass through
+        # zero exactly to mid-black so 'no edge' is visually obvious.
+        vmax = float(field.max()) if field.max() > 1e-6 else 1.0
+        img = np.clip(field / vmax * 255.0, 0, 255).astype(np.uint8)
+    elif field_type == "rgb":
+        img = field.astype(np.uint8) if field.dtype != np.uint8 else field
+    else:
+        raise ValueError(f"unknown field_type {field_type!r}")
+    # BGR for cv2.imwrite if it's a 3-channel image; the RGB-input fields
+    # in this codebase are stored in RGB order, so flip.
+    if img.ndim == 3 and img.shape[2] == 3:
+        img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    cv2.imwrite(out_path, img)
+
+
 def feather_mask(
     binary_mask: np.ndarray,
     mask_dilate_size: int = 5,
@@ -206,6 +265,7 @@ def feather_mask(
 
 
 
+
 def fuse_splat_and_inpaint(
     splat_frame: np.ndarray,
     inpaint_frame: np.ndarray,
@@ -222,64 +282,61 @@ def fuse_splat_and_inpaint(
     dither_edge_threshold: float = 0.1,
     dither_rng: np.random.Generator | None = None,
     dither_frame_idx: int = 0,
+    debug_dump_prefix: str | None = None,
 ) -> np.ndarray:
     """
     Feather-blend a splatted frame with an inpainted frame using a soft mask.
 
     fused = soft_mask * inpaint + (1 - soft_mask) * splat
 
-    Boundary dithering (boundary_dither=True) addresses residual visible
-    seams and yuv420p chroma quantization banding. Two effects combine:
+    See module-level docstring and earlier commit messages for the
+    boundary_dither / dither_* documentation. This function is the
+    single per-frame entry point used by fuse_video.
 
-      A. Soft-mask perturbation: noise added to the soft weight in the
-         transition band only (not affected by dither_region). Breaks
-         the iso-line contour. Amplitude ~0.02 * dither_amount.
+    Debug dumping (new):
+        If debug_dump_prefix is a non-empty string, the function writes
+        eleven PNGs alongside its normal output -- one per intermediate
+        step in the dither pipeline. The PNGs are named with the prefix
+        plus a step number and label:
 
-      B. Post-fusion RGB noise: noise added to the fused output. WHERE
-         depends on dither_region:
-           'transition' : ramp only (0.02 < soft < 0.98). Pre-extension
-                          behavior. Targets the seam itself.
-           'hole'       : ramp + plateau (soft > 0.02). Also targets
-                          chroma banding in the inpaint plateau. Splat
-                          region untouched.
-           'global'     : full frame. Touches original splat content;
-                          use sparingly.
-         Amplitude ~dither_amount RGB units per channel.
+          {prefix}_01_soft_raw.png            soft mask before perturbation
+          {prefix}_02_transition.png          (0.02 < soft < 0.98) binary
+          {prefix}_03_soft_noise.png          Effect-A noise field (signed)
+          {prefix}_04_soft_perturbed.png      soft after Effect A
+          {prefix}_05_zone_raw.png            dither_region selector (binary)
+          {prefix}_06_edge_magnitude.png      Sobel edge map on splat
+          {prefix}_07_edge_weight.png         smoothstepped edge -> [0,1]
+          {prefix}_08_zone_final.png          zone * edge_weight (final)
+          {prefix}_09_rgb_noise.png           Effect-B noise field (signed)
+          {prefix}_10_fused_before_noise.png  fused output pre Effect B
+          {prefix}_11_fused_final.png         fused output post Effect B
 
-    Pattern (dither_pattern):
-        'uniform' : per-pixel iid uniform random. Suited to fast motion.
-        'bayer'   : 4x4 Bayer ordered pattern with per-frame phase shift.
-                    Structured spatial pattern; more effective on slow /
-                    static content. Same cost as uniform.
+        Step 06/07 are written only when dither_edge_aware=True; the others
+        are written unconditionally when boundary_dither=True. When
+        boundary_dither=False, steps 01-02 are still written (showing what
+        the dither pipeline WOULD have seen) and 11 mirrors the simple
+        no-dither fused output; the others are skipped. The PNGs use
+        semantically appropriate visualizations:
+          unit fields ([0,1])  : grayscale 0..255
+          signed fields        : center 128, +/- amplitude -> 0..255
+          binary masks         : 0 or 255
+          edge magnitude       : per-frame normalized
+          RGB outputs          : as-is
 
-    Edge preservation (dither_edge_aware):
-        When True, suppresses dithering at strong edges via a Sobel-based
-        edge map on the splat, smoothstepped through dither_edge_threshold.
-        Useful when dither_region is 'hole' or 'global' and visible noise
-        on sharp inpaint detail is a concern. ~30ms extra per 4K frame.
+        The intent is single-frame inspection (debug_dump_prefix typically
+        encodes the frame index in its tail), not per-frame video dump --
+        see fuse_video's dither_debug_frame parameter.
 
     Parameters
     ----------
     splat_frame, inpaint_frame, binary_mask : same as before.
     mask_dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
         Passed through to feather_mask().
-    boundary_dither : bool
-        Master switch. Default False.
-    dither_amount : int
-        Strength knob. 0 disables. Default 2.
-    dither_pattern : str
-        'uniform' (default) or 'bayer'.
-    dither_region : str
-        'transition' (default), 'hole', or 'global'.
-    dither_edge_aware : bool
-        Default False.
-    dither_edge_threshold : float
-        Sobel gradient threshold for edge-aware suppression. Default 0.1.
-    dither_rng : np.random.Generator or None
-        Random source for 'uniform'. Seeded externally for reproducibility.
-        Ignored by 'bayer' (fully deterministic).
-    dither_frame_idx : int
-        Used for Bayer per-frame phase shift. fuse_video supplies this.
+    boundary_dither, dither_amount, dither_pattern, dither_region,
+    dither_edge_aware, dither_edge_threshold, dither_rng,
+    dither_frame_idx : see fuse_video docstring.
+    debug_dump_prefix : str or None
+        If set, dump eleven intermediate PNGs to {prefix}_{NN}_*.png.
 
     Returns
     -------
@@ -300,29 +357,57 @@ def fuse_splat_and_inpaint(
     )  # (H, W), float32, [0, 1]
 
     H, W = soft.shape
+    dump = debug_dump_prefix  # short alias
 
-    # Effect A: perturb soft mask in the TRANSITION BAND ONLY (independent
-    # of dither_region -- outside the ramp the soft mask is 0 or 1 and
-    # perturbing those is a no-op for the fused output).
+    # Step 01: soft mask before any perturbation. Even with dithering off,
+    # this is useful for understanding what the transition band looks like.
+    if dump:
+        _dump_debug_field(soft, f"{dump}_01_soft_raw.png", "unit")
+
+    # Step 02: transition band selector (independent of dither_region;
+    # used by Effect A and by the 'transition' choice of Effect B).
+    transition = (soft > 0.02) & (soft < 0.98)
+    if dump:
+        _dump_debug_field(transition, f"{dump}_02_transition.png", "binary")
+
+    # Effect A: perturb soft mask in the TRANSITION BAND ONLY (regardless
+    # of dither_region).
+    soft_noise = None  # may be reused as Effect-B field via the same generator
     if boundary_dither and dither_amount > 0:
-        transition = (soft > 0.02) & (soft < 0.98)
         if dither_rng is None:
             dither_rng = np.random.default_rng()
         if transition.any():
+            soft_amplitude = 0.02 * dither_amount
             soft_noise = _generate_dither_field(
                 pattern=dither_pattern,
                 height=H, width=W,
-                amplitude=0.02 * dither_amount,
+                amplitude=soft_amplitude,
                 rng=dither_rng,
                 frame_idx=dither_frame_idx,
             )
+            # Step 03: dump the soft-mask perturbation field (signed, with
+            # the soft_amplitude scale for proper visualization).
+            if dump:
+                _dump_debug_field(soft_noise, f"{dump}_03_soft_noise.png",
+                                   "signed", amplitude=soft_amplitude)
             soft = soft + soft_noise * transition.astype(np.float32)
             soft = np.clip(soft, 0.0, 1.0)
+            # Step 04: soft mask AFTER perturbation. Diff vs step 01 shows
+            # the noise injected into the ramp.
+            if dump:
+                _dump_debug_field(soft, f"{dump}_04_soft_perturbed.png", "unit")
 
     soft_b = soft[..., None]
     s = splat_frame.astype(np.float32)
     i = inpaint_frame.astype(np.float32)
     fused = soft_b * i + (1.0 - soft_b) * s
+
+    # Step 10 written here in the no-dither path because Effect B is skipped.
+    if dump and not (boundary_dither and dither_amount > 0):
+        # In no-dither mode, the "before noise" and "final" are the same
+        # frame; write step 11 for symmetry with the dithered path.
+        _dump_debug_field(np.clip(fused, 0, 255).astype(np.uint8),
+                          f"{dump}_11_fused_final.png", "rgb")
 
     # Effect B: post-fusion RGB noise. Region depends on dither_region.
     if boundary_dither and dither_amount > 0:
@@ -336,11 +421,11 @@ def fuse_splat_and_inpaint(
             raise ValueError(f"unknown dither_region: {dither_region!r}. "
                              f"Use 'transition', 'hole', or 'global'.")
 
+        # Step 05: the raw region selector before edge-aware modulation.
+        if dump:
+            _dump_debug_field(zone, f"{dump}_05_zone_raw.png", "binary")
+
         if zone.any():
-            # Build a single 2D dither field and broadcast to RGB.
-            # Using the same field across R, G, B keeps the noise as
-            # luminance variation rather than chroma speckle, which
-            # the eye is much more forgiving of on flat content.
             rgb_noise_2d = _generate_dither_field(
                 pattern=dither_pattern,
                 height=H, width=W,
@@ -350,23 +435,50 @@ def fuse_splat_and_inpaint(
             )
             zone_f = zone.astype(np.float32)
 
-            # Edge-aware modulation: edge_weight in [0, 1]. 1 = flat
-            # (full dither), 0 = strong edge (suppressed). Computed
-            # from splat (the GT-like reference; avoids self-reference
-            # feedback from the building fused output).
             if dither_edge_aware:
                 edge = _compute_edge_magnitude(splat_frame)
+                # Step 06: raw edge magnitude (per-frame normalized).
+                if dump:
+                    _dump_debug_field(edge, f"{dump}_06_edge_magnitude.png",
+                                       "edge_mag")
                 edge_weight = 1.0 - _smoothstep(
                     dither_edge_threshold * 0.8,
                     dither_edge_threshold * 1.2,
                     edge,
                 )
+                # Step 07: smoothstepped edge weight (1=flat, 0=edge).
+                if dump:
+                    _dump_debug_field(edge_weight,
+                                       f"{dump}_07_edge_weight.png", "unit")
                 zone_f = zone_f * edge_weight
+
+            # Step 08: final zone_f including any edge modulation.
+            if dump:
+                _dump_debug_field(zone_f, f"{dump}_08_zone_final.png", "unit")
+
+            # Step 09: RGB noise field (signed, scaled to dither_amount).
+            if dump:
+                _dump_debug_field(rgb_noise_2d, f"{dump}_09_rgb_noise.png",
+                                   "signed", amplitude=float(dither_amount))
+
+            # Step 10: fused before Effect B noise application.
+            if dump:
+                _dump_debug_field(
+                    np.clip(fused, 0, 255).astype(np.uint8),
+                    f"{dump}_10_fused_before_noise.png", "rgb",
+                )
 
             fused = fused + (rgb_noise_2d * zone_f)[..., None]
 
-    return np.clip(fused, 0, 255).astype(np.uint8)
+    out = np.clip(fused, 0, 255).astype(np.uint8)
 
+    # Step 11: final fused output (always dump when debug is on).
+    # In the dither path, this is post Effect B; in the no-dither path,
+    # we already wrote step 11 above and skip here.
+    if dump and (boundary_dither and dither_amount > 0):
+        _dump_debug_field(out, f"{dump}_11_fused_final.png", "rgb")
+
+    return out
 
 
 def fuse_video(
@@ -383,6 +495,9 @@ def fuse_video(
     dither_region: str = "transition",
     dither_edge_aware: bool = False,
     dither_edge_threshold: float = 0.1,
+    dump_dither_debug: bool = False,
+    dither_debug_frame: int = 0,
+    dither_debug_prefix: str | None = None,
 ) -> np.ndarray:
     """
     Per-frame feathered fusion over a full video.
@@ -392,10 +507,23 @@ def fuse_video(
     splat_video : (N, H, W, 3) uint8
     inpaint_video : (N, H, W, 3) uint8  -- same resolution as splat
     mask_video : (N, H, W) or (N, H, W, 1) uint8/bool  -- same resolution
-    soft_mask_dilate_size : int -- see feather_mask()
+    mask_dilate_size, blur_ksize, blur_sigma, soft_mask_dilate_size :
+        see feather_mask().
     boundary_dither, dither_amount, dither_pattern, dither_region,
     dither_edge_aware, dither_edge_threshold :
         see fuse_splat_and_inpaint() for full descriptions.
+    dump_dither_debug : bool
+        When True, dump eleven intermediate PNGs for exactly ONE frame
+        (selected by dither_debug_frame). Default False.
+    dither_debug_frame : int
+        Which frame's pipeline to dump. Default 0. Out-of-range values
+        are clamped to the valid frame range. Only that frame gets
+        PNG dumps; the rest of the video processes normally.
+    dither_debug_prefix : str or None
+        Path prefix for the dumped PNGs (file names will be
+        '{prefix}_NN_*.png'). If None and dump_dither_debug is True,
+        defaults to './dither_debug_f{N}' in cwd. Callers typically
+        pass an explicit prefix inside the outputs directory.
 
     Returns
     -------
@@ -407,14 +535,27 @@ def fuse_video(
     )
 
     N = splat_video.shape[0]
+
+    # Resolve which frame's pipeline to dump (clamped to valid range).
+    debug_target = None
+    if dump_dither_debug:
+        debug_target = max(0, min(N - 1, int(dither_debug_frame)))
+        if dither_debug_prefix is None:
+            dither_debug_prefix = f"./dither_debug_f{debug_target}"
+        print(f"[fuse_video] dither debug enabled: dumping frame "
+              f"{debug_target} to {dither_debug_prefix}_NN_*.png")
+
     out = np.empty_like(splat_video)
     for t in range(N):
-        # Per-frame rng seeded by frame index so the 'uniform' noise pattern
-        # is deterministic and stable across re-runs while each frame has a
-        # different field (avoids a constant pattern that would itself be
-        # visible as a temporal artifact). 'bayer' ignores rng but uses
-        # dither_frame_idx for the same temporal-decorrelation purpose.
+        # Per-frame rng seeded by frame index so 'uniform' noise is
+        # deterministic and stable across re-runs while each frame has
+        # a different field. 'bayer' ignores rng but uses
+        # dither_frame_idx for temporal phase shift.
         rng = np.random.default_rng(seed=t)
+        # Debug prefix is set ONLY for the target frame; other frames
+        # pass None so the inner function's dump branches are skipped
+        # entirely (zero cost on non-target frames).
+        dump_prefix = dither_debug_prefix if t == debug_target else None
         out[t] = fuse_splat_and_inpaint(
             splat_video[t],
             inpaint_video[t],
@@ -431,13 +572,11 @@ def fuse_video(
             dither_edge_threshold=dither_edge_threshold,
             dither_rng=rng,
             dither_frame_idx=t,
+            debug_dump_prefix=dump_prefix,
         )
     return out
 
 
-# =============================================================================
-# Self-test: python fusion.py
-# =============================================================================
 def _self_test():
     """
     Quick synthetic test: 512x512 image with a 100x100 "hole" in the center.

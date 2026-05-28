@@ -78,6 +78,8 @@ DITHER_AMOUNT=2
 DITHER_PATTERN=uniform
 DITHER_REGION=transition
 DITHER_EDGE_AWARE=False
+DUMP_DEBUG=False
+DEBUG_FRAME=0
 FULL_NAMES=False
 PROC_LEN=-1
 PER_VIDEO="true"
@@ -121,6 +123,8 @@ while [ $# -gt 0 ]; do
         --dither_pattern)      DITHER_PATTERN="$2"; shift 2 ;;
         --dither_region)       DITHER_REGION="$2"; shift 2 ;;
         --dither_edge_aware)   DITHER_EDGE_AWARE="$2"; shift 2 ;;
+        --dump_dither_debug)   DUMP_DEBUG="$2"; shift 2 ;;
+        --dither_debug_frame)  DEBUG_FRAME="$2"; shift 2 ;;
         --full_param_names)    FULL_NAMES="$2"; shift 2 ;;
         --process_length)      PROC_LEN="$2"; shift 2 ;;
         --per_video)           PER_VIDEO="$2"; shift 2 ;;
@@ -182,6 +186,7 @@ echo "  depth_dilate     = $DEPTH_DILATE  (debug=$DEBUG_DILATION)"
 echo "  soft_mask_dilate = $SD  (debug=$DEBUG_FUSION)"
 echo "  color_match      = $COLOR_MATCH (method=$CM_METHOD, debug=$DEBUG_CM)"
 echo "  boundary_dither  = $DITHER (amount=$DITHER_AMOUNT, pattern=$DITHER_PATTERN, region=$DITHER_REGION, edge_aware=$DITHER_EDGE_AWARE)"
+echo "  dither_debug     = $DUMP_DEBUG (frame=$DEBUG_FRAME)"
 echo "  full_param_names = $FULL_NAMES"
 echo "  depth_model      = $DEPTH_MODEL"
 case "$DEPTH_MODEL" in
@@ -234,6 +239,8 @@ build_common_args () {
         --dither_pattern      "$DITHER_PATTERN"
         --dither_region       "$DITHER_REGION"
         --dither_edge_aware   "$DITHER_EDGE_AWARE"
+        --dump_dither_debug   "$DUMP_DEBUG"
+        --dither_debug_frame  "$DEBUG_FRAME"
         --full_param_names    "$FULL_NAMES"
         --process_length      "$PROC_LEN"
         --pre_trained_path    "$PRE_TRAINED"

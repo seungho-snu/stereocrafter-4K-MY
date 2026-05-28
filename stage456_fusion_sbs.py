@@ -843,6 +843,8 @@ def main(
     dither_region: str = "transition",
     dither_edge_aware: bool = False,
     dither_edge_threshold: float = 0.1,
+    dump_dither_debug: bool = False,
+    dither_debug_frame: int = 0,
     full_param_names: bool = False,
     skip_existing: bool = True,
     # ---- v2 additions: depth-model identity for suffix matching ----
@@ -1038,6 +1040,19 @@ def main(
             del weight_post
         else:
             # Non-debug path: single fusion with the user-specified sd
+            # Build a debug PNG prefix under save_dir so dumps land in
+            # the same folder as other outputs. The prefix includes the
+            # stem and the same parameter suffix as the final mp4, so a
+            # user inspecting dither_debug_frame=30 of two configurations
+            # (e.g. uniform vs bayer) won't have the PNGs collide.
+            if dump_dither_debug:
+                dither_debug_prefix = os.path.join(
+                    save_dir, f"{stem}_dither_debug{suffix_456}_f{int(dither_debug_frame)}"
+                )
+                print(f"[stage 5] dither debug PNG prefix: {dither_debug_prefix}")
+            else:
+                dither_debug_prefix = None
+
             fused_4k = fuse_video(
                 warped_4k, inpaint_right_4k, mask_binary,
                 mask_dilate_size=mask_dilate_size,
@@ -1050,6 +1065,9 @@ def main(
                 dither_region=dither_region,
                 dither_edge_aware=dither_edge_aware,
                 dither_edge_threshold=dither_edge_threshold,
+                dump_dither_debug=dump_dither_debug,
+                dither_debug_frame=dither_debug_frame,
+                dither_debug_prefix=dither_debug_prefix,
             )
             write_video_ffmpeg(paths["fused"], fused_4k, fps)
 

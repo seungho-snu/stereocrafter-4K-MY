@@ -145,6 +145,8 @@ DITHER_AMOUNT=2
 DITHER_PATTERN=uniform
 DITHER_REGION=transition
 DITHER_EDGE_AWARE=False
+DUMP_DEBUG=False
+DEBUG_FRAME=0
 
 # Misc
 FULL_NAMES=False
@@ -194,6 +196,8 @@ while [ $# -gt 0 ]; do
         --dither_pattern)        DITHER_PATTERN="$2"; shift 2 ;;
         --dither_region)         DITHER_REGION="$2"; shift 2 ;;
         --dither_edge_aware)     DITHER_EDGE_AWARE="$2"; shift 2 ;;
+        --dump_dither_debug)     DUMP_DEBUG="$2"; shift 2 ;;
+        --dither_debug_frame)    DEBUG_FRAME="$2"; shift 2 ;;
         # misc
         --full_param_names)      FULL_NAMES="$2"; shift 2 ;;
         --process_length)        PROC_LEN="$2"; shift 2 ;;
@@ -248,6 +252,7 @@ echo "  soft_mask_dilate = $SD"
 echo "  debug_fusion     = $DEBUG_FUSION"
 echo "  color_match      = $COLOR_MATCH (method=$CM_METHOD, debug=$DEBUG_CM)"
 echo "  boundary_dither  = $DITHER (amount=$DITHER_AMOUNT, pattern=$DITHER_PATTERN, region=$DITHER_REGION, edge_aware=$DITHER_EDGE_AWARE)"
+echo "  dither_debug     = $DUMP_DEBUG (frame=$DEBUG_FRAME)"
 echo "  full_param_names = $FULL_NAMES"
 echo "  process_length   = $PROC_LEN"
 if [ "$ONLY_STAGE" != "0" ]; then
@@ -368,6 +373,8 @@ if [ "$ONLY_STAGE" = "0" ] || [ "$ONLY_STAGE" = "456" ]; then
         --dither_pattern    "$DITHER_PATTERN" \
         --dither_region     "$DITHER_REGION" \
         --dither_edge_aware "$DITHER_EDGE_AWARE" \
+        --dump_dither_debug "$DUMP_DEBUG" \
+        --dither_debug_frame "$DEBUG_FRAME" \
         --full_param_names "$FULL_NAMES" \
         "${COMMON_DM_ARGS[@]}"
     echo ""
