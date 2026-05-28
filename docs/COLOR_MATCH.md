@@ -216,7 +216,7 @@ bash run_hires_fusion.sh video.mp4 \
 # Output: <stem>_final_sbs_halfwidth_cmb_dthb2he.mp4
 ```
 
-Dithering combines two effects: (A) spatial noise on the soft mask in the transition band (breaks the iso-line contour, independent of `--dither_region`), and (B) noise on the fused RGB output (masks chroma quantization banding, applied to the region chosen by `--dither_region`). See [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md) for symptom-to-recipe mapping. Pattern choice: `uniform` for fast motion (codec-friendly), `bayer` for slow/static content (more effective at breaking banding without temporal flicker). The edge-aware modifier helps when `--dither_region hole` or `global` is producing visible noise on sharp inpaint detail.
+Dithering adds noise to the **fused RGB output only** (not to the fusion soft mask): it masks chroma quantization banding in the region chosen by `--dither_region`. See [`PARAMETER_TUNING.md`](PARAMETER_TUNING.md) for symptom-to-recipe mapping. Pattern choice: `uniform` for fast motion (codec-friendly), `bayer` for slow/static content (more effective at breaking banding without temporal flicker). The edge-aware modifier helps when `--dither_region hole` or `global` is producing visible noise on sharp inpaint detail.
 
 ## Quantitative measurement
 

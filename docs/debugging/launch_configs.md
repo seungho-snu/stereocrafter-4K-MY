@@ -887,12 +887,13 @@ The default values shown in comments are the actual `def main(...)` defaults fro
                 "--dither_edge_aware", "True",
                 "--dump_dither_debug", "True",
                 "--dither_debug_frame", "30"
-                // Writes 11 intermediate PNGs for frame 30 alongside the
+                // Writes 9 intermediate PNGs for frame 30 alongside the
                 // normal mp4 output. Files: <stem>_dither_debug_cmlb_dthb2he_f30_NN_*.png
-                //   01_soft_raw         02_transition         03_soft_noise
-                //   04_soft_perturbed   05_zone_raw           06_edge_magnitude
-                //   07_edge_weight      08_zone_final         09_rgb_noise
-                //   10_fused_before_noise                     11_fused_final
+                //   01_soft_raw         02_transition         03_zone_raw
+                //   04_edge_magnitude   05_edge_weight        06_zone_final
+                //   07_rgb_noise        08_fused_before_noise 09_fused_final
+                // Dithering is applied ONLY to the fused RGB output, not to
+                // the fusion soft mask (soft_raw is shown for reference).
                 // For DAv2 upstream, also pass --depth_model dav2 --dav2_size large.
                 // To inspect another frame, change --dither_debug_frame.
                 // The dump is single-frame only -- the rest of the video

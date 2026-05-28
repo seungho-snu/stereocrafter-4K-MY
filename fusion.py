@@ -145,8 +145,8 @@ def _dump_debug_field(
       'unit'        : float in [0, 1]   -> multiply by 255 (soft mask,
                        edge_weight, zone_f)
       'signed'      : float around 0     -> center 128, scale so that
-                       +/- amplitude maps to 0..255 (soft_noise,
-                       rgb_noise_2d). Mid-gray = zero noise.
+                       +/- amplitude maps to 0..255 (rgb_noise_2d).
+                       Mid-gray = zero noise.
       'binary'      : bool / 0-or-255    -> already a mask; just cast
                        (transition, zone before edge weighting)
       'edge_mag'    : float in [0, ~1]   -> normalize to its own range
@@ -295,28 +295,28 @@ def fuse_splat_and_inpaint(
 
     Debug dumping (new):
         If debug_dump_prefix is a non-empty string, the function writes
-        eleven PNGs alongside its normal output -- one per intermediate
+        nine PNGs alongside its normal output -- one per intermediate
         step in the dither pipeline. The PNGs are named with the prefix
         plus a step number and label:
 
-          {prefix}_01_soft_raw.png            soft mask before perturbation
+          {prefix}_01_soft_raw.png            fusion soft mask (unit, [0,1])
           {prefix}_02_transition.png          (0.02 < soft < 0.98) binary
-          {prefix}_03_soft_noise.png          Effect-A noise field (signed)
-          {prefix}_04_soft_perturbed.png      soft after Effect A
-          {prefix}_05_zone_raw.png            dither_region selector (binary)
-          {prefix}_06_edge_magnitude.png      Sobel edge map on splat
-          {prefix}_07_edge_weight.png         smoothstepped edge -> [0,1]
-          {prefix}_08_zone_final.png          zone * edge_weight (final)
-          {prefix}_09_rgb_noise.png           Effect-B noise field (signed)
-          {prefix}_10_fused_before_noise.png  fused output pre Effect B
-          {prefix}_11_fused_final.png         fused output post Effect B
+          {prefix}_03_zone_raw.png            dither_region selector (binary)
+          {prefix}_04_edge_magnitude.png      Sobel edge map on splat
+          {prefix}_05_edge_weight.png         smoothstepped edge -> [0,1]
+          {prefix}_06_zone_final.png          zone * edge_weight (final mask)
+          {prefix}_07_rgb_noise.png           RGB noise field (signed)
+          {prefix}_08_fused_before_noise.png  fused output BEFORE RGB noise
+          {prefix}_09_fused_final.png         fused output AFTER RGB noise
 
-        Step 06/07 are written only when dither_edge_aware=True; the others
-        are written unconditionally when boundary_dither=True. When
-        boundary_dither=False, steps 01-02 are still written (showing what
-        the dither pipeline WOULD have seen) and 11 mirrors the simple
-        no-dither fused output; the others are skipped. The PNGs use
-        semantically appropriate visualizations:
+        Dithering is applied ONLY to the fused RGB output, never to the
+        fusion soft mask -- soft_raw (step 01) is shown for reference but
+        is not perturbed. Steps 04/05 are written only when
+        dither_edge_aware=True; steps 03/06/07/08 are written only when
+        boundary_dither=True. When boundary_dither=False, only steps 01,
+        02, and 09 are written (the soft mask the pipeline would use, the
+        transition band, and the plain no-dither fused output). The PNGs
+        use semantically appropriate visualizations:
           unit fields ([0,1])  : grayscale 0..255
           signed fields        : center 128, +/- amplitude -> 0..255
           binary masks         : 0 or 255
@@ -364,50 +364,32 @@ def fuse_splat_and_inpaint(
     if dump:
         _dump_debug_field(soft, f"{dump}_01_soft_raw.png", "unit")
 
-    # Step 02: transition band selector (independent of dither_region;
-    # used by Effect A and by the 'transition' choice of Effect B).
+    # Step 02: transition band selector. Kept as a debug output because
+    # it's the region used by the 'transition' choice of dither_region
+    # below, and it's useful for understanding the feather ramp extent.
     transition = (soft > 0.02) & (soft < 0.98)
     if dump:
         _dump_debug_field(transition, f"{dump}_02_transition.png", "binary")
 
-    # Effect A: perturb soft mask in the TRANSITION BAND ONLY (regardless
-    # of dither_region).
-    soft_noise = None  # may be reused as Effect-B field via the same generator
-    if boundary_dither and dither_amount > 0:
-        if dither_rng is None:
-            dither_rng = np.random.default_rng()
-        if transition.any():
-            soft_amplitude = 0.02 * dither_amount
-            soft_noise = _generate_dither_field(
-                pattern=dither_pattern,
-                height=H, width=W,
-                amplitude=soft_amplitude,
-                rng=dither_rng,
-                frame_idx=dither_frame_idx,
-            )
-            # Step 03: dump the soft-mask perturbation field (signed, with
-            # the soft_amplitude scale for proper visualization).
-            if dump:
-                _dump_debug_field(soft_noise, f"{dump}_03_soft_noise.png",
-                                   "signed", amplitude=soft_amplitude)
-            soft = soft + soft_noise * transition.astype(np.float32)
-            soft = np.clip(soft, 0.0, 1.0)
-            # Step 04: soft mask AFTER perturbation. Diff vs step 01 shows
-            # the noise injected into the ramp.
-            if dump:
-                _dump_debug_field(soft, f"{dump}_04_soft_perturbed.png", "unit")
+    # Dithering is applied ONLY to the fused RGB output (Effect B below),
+    # never to the fusion weight (soft mask). This is deliberate: the goal
+    # is to break quantization banding in the final pixels, not to perturb
+    # the blend ratio. (An earlier version also perturbed the soft mask;
+    # that was removed because it changed blend ratios rather than just
+    # masking banding, which was not the intent.)
+    if boundary_dither and dither_amount > 0 and dither_rng is None:
+        dither_rng = np.random.default_rng()
 
     soft_b = soft[..., None]
     s = splat_frame.astype(np.float32)
     i = inpaint_frame.astype(np.float32)
     fused = soft_b * i + (1.0 - soft_b) * s
 
-    # Step 10 written here in the no-dither path because Effect B is skipped.
+    # In the no-dither path, write the final fused output now (Effect B
+    # is skipped) so the debug dump still has a step 09_fused_final.
     if dump and not (boundary_dither and dither_amount > 0):
-        # In no-dither mode, the "before noise" and "final" are the same
-        # frame; write step 11 for symmetry with the dithered path.
         _dump_debug_field(np.clip(fused, 0, 255).astype(np.uint8),
-                          f"{dump}_11_fused_final.png", "rgb")
+                          f"{dump}_09_fused_final.png", "rgb")
 
     # Effect B: post-fusion RGB noise. Region depends on dither_region.
     if boundary_dither and dither_amount > 0:
@@ -421,9 +403,9 @@ def fuse_splat_and_inpaint(
             raise ValueError(f"unknown dither_region: {dither_region!r}. "
                              f"Use 'transition', 'hole', or 'global'.")
 
-        # Step 05: the raw region selector before edge-aware modulation.
+        # Step 03: the raw region selector before edge-aware modulation.
         if dump:
-            _dump_debug_field(zone, f"{dump}_05_zone_raw.png", "binary")
+            _dump_debug_field(zone, f"{dump}_03_zone_raw.png", "binary")
 
         if zone.any():
             rgb_noise_2d = _generate_dither_field(
@@ -437,46 +419,46 @@ def fuse_splat_and_inpaint(
 
             if dither_edge_aware:
                 edge = _compute_edge_magnitude(splat_frame)
-                # Step 06: raw edge magnitude (per-frame normalized).
+                # Step 04: raw edge magnitude (per-frame normalized).
                 if dump:
-                    _dump_debug_field(edge, f"{dump}_06_edge_magnitude.png",
+                    _dump_debug_field(edge, f"{dump}_04_edge_magnitude.png",
                                        "edge_mag")
                 edge_weight = 1.0 - _smoothstep(
                     dither_edge_threshold * 0.8,
                     dither_edge_threshold * 1.2,
                     edge,
                 )
-                # Step 07: smoothstepped edge weight (1=flat, 0=edge).
+                # Step 05: smoothstepped edge weight (1=flat, 0=edge).
                 if dump:
                     _dump_debug_field(edge_weight,
-                                       f"{dump}_07_edge_weight.png", "unit")
+                                       f"{dump}_05_edge_weight.png", "unit")
                 zone_f = zone_f * edge_weight
 
-            # Step 08: final zone_f including any edge modulation.
+            # Step 06: final zone_f including any edge modulation.
             if dump:
-                _dump_debug_field(zone_f, f"{dump}_08_zone_final.png", "unit")
+                _dump_debug_field(zone_f, f"{dump}_06_zone_final.png", "unit")
 
-            # Step 09: RGB noise field (signed, scaled to dither_amount).
+            # Step 07: RGB noise field (signed, scaled to dither_amount).
             if dump:
-                _dump_debug_field(rgb_noise_2d, f"{dump}_09_rgb_noise.png",
+                _dump_debug_field(rgb_noise_2d, f"{dump}_07_rgb_noise.png",
                                    "signed", amplitude=float(dither_amount))
 
-            # Step 10: fused before Effect B noise application.
+            # Step 08: fused before Effect B noise application.
             if dump:
                 _dump_debug_field(
                     np.clip(fused, 0, 255).astype(np.uint8),
-                    f"{dump}_10_fused_before_noise.png", "rgb",
+                    f"{dump}_08_fused_before_noise.png", "rgb",
                 )
 
             fused = fused + (rgb_noise_2d * zone_f)[..., None]
 
     out = np.clip(fused, 0, 255).astype(np.uint8)
 
-    # Step 11: final fused output (always dump when debug is on).
+    # Step 09: final fused output (always dump when debug is on).
     # In the dither path, this is post Effect B; in the no-dither path,
     # we already wrote step 11 above and skip here.
     if dump and (boundary_dither and dither_amount > 0):
-        _dump_debug_field(out, f"{dump}_11_fused_final.png", "rgb")
+        _dump_debug_field(out, f"{dump}_09_fused_final.png", "rgb")
 
     return out
 
