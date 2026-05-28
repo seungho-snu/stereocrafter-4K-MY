@@ -52,7 +52,7 @@ def _generate_dither_field(
     """Produce a 2D (H, W) float32 dither field in [-amplitude, +amplitude].
 
     pattern : 'uniform' or 'bayer'
-        'uniform'  -- per-pixel iid uniform noise (existing behavior).
+        'uniform'  -- per-pixel iid uniform random noise.
         'bayer'    -- 4x4 ordered Bayer tile with per-frame phase shift.
                       The frame_idx offsets the row and column lookup so
                       the static pattern doesn't sit at the same pixel
@@ -65,9 +65,9 @@ def _generate_dither_field(
 
     amplitude : float
         Peak value (the field is centered at zero and bounded by
-        +/- amplitude). For RGB output noise this is in 8-bit RGB
-        units (e.g. amplitude=2 means +/- 2 of 255); for soft-mask
-        perturbation this is in [0, 1] units (caller scales).
+        +/- amplitude). This is in 8-bit RGB units, since the field is
+        used for the post-fusion RGB output noise (e.g. amplitude=2
+        means +/- 2 of 255).
 
     rng : np.random.Generator
         Used directly for 'uniform'. Ignored by 'bayer' (which is
@@ -359,8 +359,9 @@ def fuse_splat_and_inpaint(
     H, W = soft.shape
     dump = debug_dump_prefix  # short alias
 
-    # Step 01: soft mask before any perturbation. Even with dithering off,
-    # this is useful for understanding what the transition band looks like.
+    # Step 01: the fusion soft mask. Dithering never modifies this; it's
+    # dumped purely as a reference so the transition ramp can be inspected
+    # alongside the noise that gets added to the fused output.
     if dump:
         _dump_debug_field(soft, f"{dump}_01_soft_raw.png", "unit")
 
@@ -371,12 +372,12 @@ def fuse_splat_and_inpaint(
     if dump:
         _dump_debug_field(transition, f"{dump}_02_transition.png", "binary")
 
-    # Dithering is applied ONLY to the fused RGB output (Effect B below),
-    # never to the fusion weight (soft mask). This is deliberate: the goal
-    # is to break quantization banding in the final pixels, not to perturb
-    # the blend ratio. (An earlier version also perturbed the soft mask;
-    # that was removed because it changed blend ratios rather than just
-    # masking banding, which was not the intent.)
+    # Dithering is applied ONLY to the fused RGB output (below), never to
+    # the fusion weight (soft mask). The goal is to break quantization
+    # banding in the final pixels, not to perturb the blend ratio. (An
+    # earlier version also perturbed the soft mask; that was removed
+    # because it changed blend ratios rather than just masking banding,
+    # which was not the intent.)
     if boundary_dither and dither_amount > 0 and dither_rng is None:
         dither_rng = np.random.default_rng()
 
@@ -385,13 +386,13 @@ def fuse_splat_and_inpaint(
     i = inpaint_frame.astype(np.float32)
     fused = soft_b * i + (1.0 - soft_b) * s
 
-    # In the no-dither path, write the final fused output now (Effect B
-    # is skipped) so the debug dump still has a step 09_fused_final.
+    # In the no-dither path, write the final fused output now (the RGB
+    # noise step is skipped) so the debug dump still has 09_fused_final.
     if dump and not (boundary_dither and dither_amount > 0):
         _dump_debug_field(np.clip(fused, 0, 255).astype(np.uint8),
                           f"{dump}_09_fused_final.png", "rgb")
 
-    # Effect B: post-fusion RGB noise. Region depends on dither_region.
+    # Post-fusion RGB noise. Region depends on dither_region.
     if boundary_dither and dither_amount > 0:
         if dither_region == "transition":
             zone = (soft > 0.02) & (soft < 0.98)
@@ -443,7 +444,7 @@ def fuse_splat_and_inpaint(
                 _dump_debug_field(rgb_noise_2d, f"{dump}_07_rgb_noise.png",
                                    "signed", amplitude=float(dither_amount))
 
-            # Step 08: fused before Effect B noise application.
+            # Step 08: fused output before the RGB noise is added.
             if dump:
                 _dump_debug_field(
                     np.clip(fused, 0, 255).astype(np.uint8),
@@ -454,9 +455,8 @@ def fuse_splat_and_inpaint(
 
     out = np.clip(fused, 0, 255).astype(np.uint8)
 
-    # Step 09: final fused output (always dump when debug is on).
-    # In the dither path, this is post Effect B; in the no-dither path,
-    # we already wrote step 11 above and skip here.
+    # Step 09: final fused output (dumped here in the dither path, where
+    # it's the post-noise result; the no-dither path wrote 09 earlier).
     if dump and (boundary_dither and dither_amount > 0):
         _dump_debug_field(out, f"{dump}_09_fused_final.png", "rgb")
 
